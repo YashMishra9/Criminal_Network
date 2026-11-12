@@ -14,7 +14,6 @@
       "raw_mentions": [
         { "source_file": "fir/fir_001.json",          "raw_text": "Rahul Sharma",  "field": "accused[0].name" },
         { "source_file": "fir/fir_002.json",          "raw_text": "Rahul S.",       "field": "accused[1].name" },
-        { "source_file": "fir/fir_003.json",          "raw_text": "not directly named — referred to via transactions" },
         { "source_file": "police_report/pr_001.json", "raw_text": "R. Sharma",      "field": "persons_of_interest[0].name" },
         { "source_file": "police_report/pr_002.json", "raw_text": "SHARMA R",       "field": "persons_of_interest[0].name" },
         { "source_file": "transactions/records.json", "raw_text": "R. Sharma",      "record_id": "txn_003", "field": "to_account_holder" },

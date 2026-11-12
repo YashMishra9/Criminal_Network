@@ -11,7 +11,7 @@
 
 ## Scenario Overview
 
-**Operation Falcon** — a fictional financial fraud investigation involving four primary suspects, a shell company, and a chain of layered transactions across six source types.
+**Operation Falcon** — a fictional financial fraud investigation involving four primary suspects, a shell company, and a chain of layered transactions across seven source types.
 
 | Entity | Type | Role |
 |---|---|---|
@@ -184,7 +184,7 @@ B2's `SyntheticAdapter` reads each file and adds:
 
 ---
 
-## Coverage Check (DOC1 §2 / DOC3 §2.2)
+## Coverage Check (DOC1 §1 / DOC3 §2.2)
 
 | DOC3 §2.2 source type | Folder | Covered |
 |---|---|---|
