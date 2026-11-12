@@ -1,11 +1,12 @@
 """C4 — Evidence / Provenance Resolver.
 
-Implements all five EvidenceResolver methods per DOC3 §9.1:
+Implements the EvidenceResolver methods per DOC3 §9.1:
   - for_entity(entity_id)                              → Evidence[]
   - for_relationship(relationship_id)                  → Evidence[]
   - for_finding(finding_id)                            → Evidence[]
   - for_resolution_decision(decision_id)               → Evidence[]
   - for_case_item(case_id, item_type, item_id)         → Evidence[]
+  - for_case(case_id)                                  → Evidence[]
 
 Contract rules (DOC3 §9.1):
   - This is the ONLY place Evidence nodes are queried from. No other component
@@ -52,6 +53,7 @@ import logging
 from typing import List, Literal
 
 from app.contracts.evidence import Evidence
+from app.contracts.errors import DatasetIsolationViolationError, NotFoundError
 from app.graph.connection import get_session
 
 logger = logging.getLogger(__name__)
@@ -296,6 +298,78 @@ class EvidenceResolver:
                 "Must be 'entity', 'edge_ref', or 'evidence' (DOC3 §9.1)."
             )
 
+    def for_case(self, case_id: str) -> List[Evidence]:
+        """Return directly associated case evidence via the existing item resolver."""
+        cypher = """
+        MATCH (c:Case {case_id: $case_id})
+        OPTIONAL MATCH (c)-[:INCLUDES_EVIDENCE]->(ev:Evidence)
+        RETURN DISTINCT
+            c.dataset       AS case_dataset,
+            ev.evidence_id  AS evidence_id,
+            ev.dataset      AS evidence_dataset
+        ORDER BY evidence_id
+        """
+        with get_session() as session:
+            records = session.run(cypher, {"case_id": case_id}).data()
+
+        if not records:
+            raise NotFoundError(
+                f"Case '{case_id}' not found.", details={"case_id": case_id}
+            )
+
+        case_dataset = records[0]["case_dataset"]
+        if not case_dataset:
+            raise RuntimeError(f"Case '{case_id}' has no dataset property.")
+
+        evidence = []
+        seen_ids = set()
+        for record in records:
+            if record["case_dataset"] != case_dataset:
+                raise RuntimeError(
+                    f"Case '{case_id}' returned inconsistent dataset values."
+                )
+
+            evidence_id = record["evidence_id"]
+            if evidence_id is None:
+                continue
+            if record["evidence_dataset"] != case_dataset:
+                raise DatasetIsolationViolationError(
+                    f"Evidence '{evidence_id}' does not belong to case "
+                    f"'{case_id}' dataset '{case_dataset}'.",
+                    details={
+                        "case_id": case_id,
+                        "item_type": "evidence",
+                        "item_id": evidence_id,
+                        "case_dataset": case_dataset,
+                        "item_dataset": record["evidence_dataset"],
+                    },
+                )
+            if evidence_id in seen_ids:
+                continue
+            seen_ids.add(evidence_id)
+
+            resolved = self.for_case_item(case_id, "evidence", evidence_id)
+            if len(resolved) != 1 or resolved[0].evidence_id != evidence_id:
+                raise RuntimeError(
+                    f"Evidence '{evidence_id}' linked to case '{case_id}' "
+                    "could not be resolved."
+                )
+            item = resolved[0]
+            if item.dataset != case_dataset:
+                raise DatasetIsolationViolationError(
+                    f"Evidence '{evidence_id}' does not belong to case "
+                    f"'{case_id}' dataset '{case_dataset}'.",
+                    details={
+                        "case_id": case_id,
+                        "item_type": "evidence",
+                        "item_id": evidence_id,
+                        "case_dataset": case_dataset,
+                        "item_dataset": item.dataset,
+                    },
+                )
+            evidence.append(item)
+
+        return evidence
 
 # ---------------------------------------------------------------------------
 # Module-level singleton — callers import this, not the class directly

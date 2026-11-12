@@ -581,8 +581,16 @@ interface EvidenceResolver {
   for_finding(finding_id: string): Evidence[]  // via direct Evidence -[:SUPPORTS]-> Finding (node-to-node, no EdgeRef needed — see Section 1.8)
   for_resolution_decision(decision_id: string): Evidence[]   // via decision.source_record_ids directly
   for_case_item(case_id: string, item_type: "entity"|"edge_ref"|"evidence", item_id: string): Evidence[]
+  for_case(case_id: string): Evidence[]  // direct INCLUDES_EVIDENCE links, each resolved via for_case_item
 }
 ```
+
+`for_case(case_id)` returns evidence directly associated with the case through
+`Case-[:INCLUDES_EVIDENCE]->Evidence`. It derives the case dataset, rejects any
+linked evidence from another dataset with `dataset_isolation_violation`, and
+resolves every evidence ID through `for_case_item(case_id, "evidence", id)`.
+An empty case returns an empty list; a linked item that cannot be resolved is an
+internal error rather than silently omitted. A missing case returns `not_found`.
 
 ### 9.2 Required Provenance Fields
 
