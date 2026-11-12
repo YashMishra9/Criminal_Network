@@ -46,13 +46,8 @@ def test_routers_mounted():
         ("GET", "/api/v1/evidence"),
         # DOC3 §12.8: Ask
         ("POST", "/api/v1/ask"),
-        # DOC3 §12.9: Cases
-        ("POST", "/api/v1/cases"),
-        ("GET", "/api/v1/cases/case_123"),
-        ("POST", "/api/v1/cases/case_123/entities"),
-        ("POST", "/api/v1/cases/case_123/relationships"),
-        ("POST", "/api/v1/cases/case_123/notes"),
-        ("GET", "/api/v1/cases/case_123/summary"),
+        # NOTE: §12.9 (Case Workspace) is implemented by Task G3.
+        # It is covered separately in test_g3_case_api.py.
         # DOC3 §12.10: Ingestion
         ("POST", "/api/v1/ingestion/run"),
         ("GET", "/api/v1/ingestion/status"),

@@ -18,6 +18,7 @@ import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
+from app.contracts.case import Case
 from app.contracts.errors import (
     DatasetIsolationViolationError,
     GraphUnavailableError,
@@ -190,7 +191,7 @@ def test_all_six_exception_classes_have_correct_error_types():
 # A1 regression: ensure existing skeleton test app still has all 8 routers
 # ---------------------------------------------------------------------------
 
-def test_main_app_still_has_all_routers_and_handlers():
+def test_main_app_still_has_all_routers_and_handlers(monkeypatch):
     """Smoke test: importing main.py with A6 additions does not break A1 or A4.
 
     - At least two router groups respond (entities, cases)
@@ -217,5 +218,21 @@ def test_main_app_still_has_all_routers_and_handlers():
     )
     if r1.status_code == 503:
         assert r1.json()["error"]["type"] == "graph_unavailable"
-    r2 = c.post("/api/v1/cases")
-    assert r2.status_code == 501, f"Expected 501 stub for POST /cases, got {r2.status_code}"
+    case = Case(
+        case_id="case-test",
+        title="Test case",
+        status="open",
+        dataset="synthetic_demo",
+        created_at="2024-01-01T00:00:00Z",
+        updated_at="2024-01-01T00:00:00Z",
+    )
+    monkeypatch.setattr(
+        "app.api.cases.case_workspace.create_case",
+        lambda title, dataset: case,
+    )
+    r2 = c.post(
+        "/api/v1/cases",
+        json={"title": "Test case", "dataset": "synthetic_demo"},
+    )
+    assert r2.status_code == 200, f"Expected working POST /cases, got {r2.status_code}"
+    assert r2.json()["case_id"] == "case-test"
