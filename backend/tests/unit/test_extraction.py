@@ -391,10 +391,9 @@ def test_fir_extracts_organization(regex, fir_record):
     assert any("Khanna Enterprises" in e.raw_text for e in orgs)
 
 
-def test_fir_extracts_works_for_relationship(regex, fir_record):
-    entities, rels = regex.extract(fir_record)
-    works_for = [r for r in rels if r.relationship_type == "WORKS_FOR"]
-    assert len(works_for) >= 1
+def test_fir_does_not_infer_employment_from_unlinked_company_mention(regex, fir_record):
+    _, rels = regex.extract(fir_record)
+    assert not any(r.relationship_type == "WORKS_FOR" for r in rels)
 
 
 def test_fir_provenance(regex, fir_record):
@@ -450,10 +449,10 @@ def test_surveillance_extracts_visited_relationship(regex, surveillance_record):
     assert len(visited) >= 1
 
 
-def test_surveillance_extracts_met_relationship(regex, surveillance_record):
-    entities, rels = regex.extract(surveillance_record)
+def test_surveillance_does_not_infer_meeting_from_co_observation(regex, surveillance_record):
+    _, rels = regex.extract(surveillance_record)
     met = [r for r in rels if r.relationship_type == "MET"]
-    assert len(met) >= 1  # 2 persons → 1 MET edge
+    assert not met
 
 
 def test_surveillance_provenance(regex, surveillance_record):
@@ -698,7 +697,11 @@ def test_deduplicated_company_field_retains_works_for_relationship():
         "police_report",
         {
             "persons_of_interest": [
-                {"name": "Jane Smith", "company": "Acme Holdings Ltd"},
+                {
+                    "name": "Jane Smith",
+                    "company": "Acme Holdings Ltd",
+                    "role": "Director",
+                },
             ],
             "organizations_involved": ["Acme Holdings Ltd"],
         },
@@ -767,4 +770,177 @@ def test_h1_answer_key_mentions_are_extracted():
     assert not missing, (
         f"{len(missing)} H1 answer-key mentions were not extracted:\n"
         + "\n".join(missing)
+    )
+
+
+def _load_h1_record(record_id: str) -> RawRecord:
+    from pathlib import Path
+    from app.ingestion.synthetic_adapter import SyntheticAdapter
+
+    data_root = Path(__file__).resolve().parents[3] / "data" / "synthetic"
+    return next(
+        record
+        for record in SyntheticAdapter(base_path=data_root).fetch_batch()
+        if record.record_id == record_id
+    )
+
+
+def _h1_relationships(record_id: str):
+    record = _load_h1_record(record_id)
+    entities, relationships = RegexExtractor().extract(record)
+    by_id = {entity.mention_id: entity for entity in entities}
+    return record, entities, [
+        (
+            relationship.relationship_type,
+            by_id[relationship.from_mention_id],
+            by_id[relationship.to_mention_id],
+            relationship,
+        )
+        for relationship in relationships
+    ]
+
+
+def test_h1_cdr_relationship_uses_only_source_phone_entities():
+    record, entities, relationships = _h1_relationships("cdr_001")
+    called = next(item for item in relationships if item[0] == "CALLED")
+
+    assert called[1].entity_type == "Phone"
+    assert called[1].raw_text == "9876543210"
+    assert called[2].entity_type == "Phone"
+    assert called[2].raw_text == "9988776655"
+    _assert_rel_provenance([called[3]], record)
+    _assert_rel_mention_ids_exist([called[3]], entities)
+
+
+def test_h1_transaction_emits_person_account_ownership_only_for_person_holders():
+    record, entities, relationships = _h1_relationships("txn_001")
+    owns = [item for item in relationships if item[0] == "OWNS"]
+
+    assert len(owns) == 1
+    assert owns[0][1].entity_type == "Person"
+    assert owns[0][1].raw_text == "Priya Mehta"
+    assert owns[0][2].entity_type == "BankAccount"
+    assert owns[0][2].raw_text == "SBI-SAVE-5678"
+    _assert_rel_provenance([owns[0][3]], record)
+    _assert_rel_mention_ids_exist([owns[0][3]], entities)
+
+
+@pytest.mark.parametrize(
+    ("record_id", "person_name"),
+    [
+        ("fir_003", "Devendra Khanna"),
+        ("pr_001", "D. Khanna"),
+        ("sm_003", "Devendra Khanna"),
+    ],
+)
+def test_h1_work_relationship_uses_person_specific_role(record_id, person_name):
+    _, _, relationships = _h1_relationships(record_id)
+    assert any(
+        relation_type == "WORKS_FOR"
+        and person.entity_type == "Person"
+        and person.raw_text == person_name
+        and organization.entity_type == "Organization"
+        and organization.raw_text == "Khanna Enterprises Pvt Ltd"
+        for relation_type, person, organization, _ in relationships
+    )
+
+
+@pytest.mark.parametrize(
+    ("record_id", "person_names", "location_text"),
+    [
+        (
+            "surv_001",
+            {"R. Sharma", "D. Khanna"},
+            "Hotel Sunrise, Link Road, Andheri West, Mumbai",
+        ),
+        (
+            "surv_002",
+            {"Priya M.", "Rajan Patel"},
+            "Hotel Blue Star, Hill Road, Bandra West, Mumbai",
+        ),
+        (
+            "surv_003",
+            {"Rahul Sharma", "Devendra Khanna"},
+            "Express Towers, Nariman Point, Mumbai",
+        ),
+    ],
+)
+def test_h1_surveillance_emits_explicit_meeting_and_visits(
+    record_id, person_names, location_text
+):
+    record, entities, relationships = _h1_relationships(record_id)
+    meetings = [item for item in relationships if item[0] == "MET"]
+    visits = [item for item in relationships if item[0] == "VISITED"]
+
+    assert len(meetings) == 1
+    assert {meetings[0][1].raw_text, meetings[0][2].raw_text} == person_names
+    assert {
+        person.raw_text for _, person, _, _ in visits
+    } == person_names
+    assert all(location.raw_text == location_text for _, _, location, _ in visits)
+    _assert_rel_provenance(
+        [item[3] for item in meetings + visits], record
+    )
+    _assert_rel_mention_ids_exist(
+        [item[3] for item in meetings + visits], entities
+    )
+
+
+def test_h1_police_report_emits_only_explicit_owner_and_meeting_visits():
+    _, _, relationships = _h1_relationships("pr_001")
+    rows = {
+        (
+            relation_type,
+            person.raw_text,
+            other.raw_text,
+        )
+        for relation_type, person, other, _ in relationships
+    }
+
+    assert ("VISITED", "R. Sharma", "Hotel Sunrise, Andheri") in rows
+    assert ("VISITED", "D. Khanna", "Hotel Sunrise, Andheri") in rows
+    assert ("MET", "R. Sharma", "D. Khanna") in rows
+    assert ("OWNS", "R. Sharma", "HDFC-PRIV-1234") in rows
+    assert ("OWNS", "R. Sharma", "SBI-SAVE-5678") not in rows
+
+
+def test_h1_fir_driver_is_used_not_misclassified_as_vehicle_owner():
+    _, _, relationships = _h1_relationships("fir_002")
+    assert any(
+        relation_type == "USED"
+        and person.raw_text == "Rajan Patel"
+        and vehicle.raw_text == "DL-05-CD-5678"
+        for relation_type, person, vehicle, _ in relationships
+    )
+    assert not any(
+        relation_type == "OWNS"
+        for relation_type, _, _, _ in relationships
+    )
+
+
+def test_h1_social_media_extracts_checkin_and_mou_association():
+    _, _, checkin_relationships = _h1_relationships("sm_002")
+    assert any(
+        relation_type == "VISITED"
+        and person.raw_text == "Priya M."
+        and location.raw_text == "Hotel Blue Star, Bandra, Mumbai"
+        for relation_type, person, location, _ in checkin_relationships
+    )
+
+    _, _, announcement_relationships = _h1_relationships("pr_report_001")
+    associations = [
+        (source.raw_text, target.raw_text)
+        for relation_type, source, target, _ in announcement_relationships
+        if relation_type == "ASSOCIATED_WITH"
+    ]
+    assert associations == [
+        ("Khanna Enterprises Pvt Ltd", "Global Trading FZE")
+    ]
+
+
+def test_h1_cash_deposit_does_not_invent_a_bank_account_transfer():
+    _, _, relationships = _h1_relationships("txn_005")
+    assert not any(
+        relation_type == "TRANSFERRED"
+        for relation_type, _, _, _ in relationships
     )
