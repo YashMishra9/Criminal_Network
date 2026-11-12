@@ -27,7 +27,7 @@ import re
 import uuid
 from typing import Any, Dict, List, Optional, Tuple
 
-from app.contracts.mention import EntityMention, RelationshipMention
+from app.contracts.mention import EntityMention, EntityType, RelationshipMention
 from app.contracts.raw_record import RawRecord
 
 logger = logging.getLogger(__name__)
@@ -54,6 +54,29 @@ _BANK_ACCOUNT_RE = re.compile(
 
 # PAN number (Indian permanent account number)
 _PAN_RE = re.compile(r"\b([A-Z]{5}\d{4}[A-Z])\b")
+_ORG_TEXT_RE = re.compile(
+    r"\b(?:[A-Z][A-Za-z&'.-]*\s+){0,3}"
+    r"(?i:enterprises?|trading|exports?|industries|corporation|limited|ltd|fze|llc|inc|co)\b"
+    r"(?:\s+(?i:pvt|ltd|limited|fze|llc|inc|corp)\b){0,2}"
+)
+_HOTEL_LOCATION_RE = re.compile(
+    r"\bHotel\s+[A-Z][A-Za-z'-]*(?:[\s,]+[A-Z][A-Za-z'-]*){1,2}\b"
+)
+_IDENTIFIED_PERSON_RE = re.compile(r"\bidentified\s+as\s+([A-Z]{2,}\s+[A-Z])\b")
+_LOCATION_DATE_RE = re.compile(r",?\s+\d{4}-\d{2}-\d{2}.*$")
+
+_ORGANIZATION_TERMS = frozenset({
+    "bank", "co", "company", "corp", "corporation", "enterprise", "enterprises",
+    "exports", "fze", "inc", "industries", "limited", "llc", "ltd", "pvt", "trading",
+})
+_NARRATIVE_FIELDS = {
+    "FIR": ("description", "vehicle_seen"),
+    "police_report": ("summary", "next_steps", "subject"),
+    "transaction": ("narration",),
+    "surveillance": ("notes",),
+    "social_media": ("post_text",),
+    "rss": ("title", "description"),
+}
 
 
 def _make_mention_id(record_id: str, entity_type: str, raw_value: str, idx: int = 0) -> str:
@@ -69,6 +92,32 @@ def _make_rel_id(record_id: str, rel_type: str, from_id: str, to_id: str) -> str
         f"{record_id}|{rel_type}|{from_id}|{to_id}".encode()
     ).hexdigest()[:12]
     return f"rm_{rel_type.lower()[:6]}_{digest}"
+
+
+def _make_named_mention(
+    record: RawRecord,
+    entity_type: EntityType,
+    raw_text: str,
+    idx: int,
+    confidence: float,
+    attributes: Optional[Dict[str, Any]] = None,
+) -> EntityMention:
+    return EntityMention(
+        mention_id=_make_mention_id(record.record_id, entity_type, raw_text, idx),
+        record_id=record.record_id,
+        dataset=record.dataset,
+        entity_type=entity_type,
+        raw_text=raw_text,
+        normalized_value=None,
+        attributes=attributes or {},
+        extraction_method="regex",
+        confidence=confidence,
+    )
+
+
+def _is_organization_name(value: str) -> bool:
+    words = set(re.findall(r"[a-z]+", value.casefold()))
+    return bool(words & _ORGANIZATION_TERMS)
 
 
 # ---------------------------------------------------------------------------
@@ -125,10 +174,19 @@ class RegexExtractor:
         relationships.extend(r)
 
         # Always scan payload_text for additional phone/vehicle/account numbers
-        # not already captured by structured extraction
+        # and names/locations not already captured by structured extraction.
         known_values = {m.raw_text for m in entities}
+        known_entities = {
+            (m.entity_type, m.raw_text.casefold()) for m in entities
+        }
+        text_parts = [record.payload_text or ""]
+        text_parts.extend(
+            str(payload[field])
+            for field in _NARRATIVE_FIELDS.get(source, ())
+            if isinstance(payload.get(field), str)
+        )
         extra_entities = self._scan_text(
-            record, record.payload_text or "", known_values
+            record, "\n".join(text_parts), known_values, known_entities
         )
         entities.extend(extra_entities)
 
@@ -244,6 +302,23 @@ class RegexExtractor:
             )
             entities.append(m_to)
 
+        for idx, (holder, role) in enumerate((
+            (from_holder, "from"),
+            (to_holder, "to"),
+        )):
+            if holder:
+                holder_type: EntityType = (
+                    "Organization" if _is_organization_name(holder) else "Person"
+                )
+                entities.append(_make_named_mention(
+                    record,
+                    holder_type,
+                    holder,
+                    idx,
+                    0.8,
+                    {"account_holder_role": role},
+                ))
+
         # TRANSFERRED relationship between accounts
         if m_from and m_to:
             rel = RelationshipMention(
@@ -300,20 +375,18 @@ class RegexExtractor:
         )
         entities.append(m_vehicle)
 
+        m_owner: Optional[EntityMention] = None
         if owner_name:
-            m_owner = EntityMention(
-                mention_id=_make_mention_id(record.record_id, "Person", owner_name),
-                record_id=record.record_id,
-                dataset=record.dataset,
-                entity_type="Person",
-                raw_text=owner_name,
-                normalized_value=None,
-                attributes={},
-                extraction_method="regex",
-                confidence=0.7,
+            owner_type: EntityType = (
+                "Organization" if _is_organization_name(owner_name) else "Person"
+            )
+            m_owner = _make_named_mention(
+                record, owner_type, owner_name, 0, 0.7,
+                {"registered_owner": True},
             )
             entities.append(m_owner)
 
+        if m_owner is not None and m_owner.entity_type == "Person":
             rel = RelationshipMention(
                 relationship_mention_id=_make_rel_id(
                     record.record_id, "OWNS", m_owner.mention_id, m_vehicle.mention_id
@@ -335,73 +408,107 @@ class RegexExtractor:
         self, record: RawRecord, payload: Dict[str, Any]
     ) -> Tuple[List[EntityMention], List[RelationshipMention]]:
         """FIR / police_report → Person + Organization mentions + WORKS_FOR."""
-        entities: List[EntityMention] = []
         relationships: List[RelationshipMention] = []
 
-        # Extract persons from accused/known_associates/suspect lists
-        person_fields = ["accused", "suspects", "known_associates", "complainant_name"]
         persons: List[EntityMention] = []
-        for field in person_fields:
-            val = payload.get(field)
-            if isinstance(val, list):
-                for i, name in enumerate(val):
-                    name_str = (name.get("name", "") if isinstance(name, dict) else str(name)).strip()
-                    if name_str:
-                        alias = (name.get("alias") if isinstance(name, dict) else None)
-                        m = EntityMention(
-                            mention_id=_make_mention_id(record.record_id, "Person", name_str, i),
-                            record_id=record.record_id,
-                            dataset=record.dataset,
-                            entity_type="Person",
-                            raw_text=name_str,
-                            normalized_value=None,
-                            attributes={"alias": alias} if alias else {},
-                            extraction_method="regex",
-                            confidence=0.8,
-                        )
-                        persons.append(m)
-            elif isinstance(val, str) and val.strip():
-                m = EntityMention(
-                    mention_id=_make_mention_id(record.record_id, "Person", val.strip()),
-                    record_id=record.record_id,
-                    dataset=record.dataset,
-                    entity_type="Person",
-                    raw_text=val.strip(),
-                    normalized_value=None,
-                    attributes={},
-                    extraction_method="regex",
-                    confidence=0.8,
-                )
-                persons.append(m)
-
-        entities.extend(persons)
-
-        # Extract organizations
-        org_fields = ["organizations_involved", "company_name", "organization"]
         orgs: List[EntityMention] = []
-        for field in org_fields:
-            val = payload.get(field)
-            names = val if isinstance(val, list) else ([val] if isinstance(val, str) and val.strip() else [])
-            for i, name in enumerate(names):
-                name_str = (str(name)).strip() if name else ""
-                if name_str:
-                    m = EntityMention(
-                        mention_id=_make_mention_id(record.record_id, "Organization", name_str, i),
-                        record_id=record.record_id,
-                        dataset=record.dataset,
-                        entity_type="Organization",
-                        raw_text=name_str,
-                        normalized_value=None,
-                        attributes={},
-                        extraction_method="regex",
-                        confidence=0.85,
-                    )
-                    orgs.append(m)
-        entities.extend(orgs)
+        work_orgs: List[EntityMention] = []
+        aliases: List[EntityMention] = []
+        locations: List[EntityMention] = []
+        seen_people: set = set()
+        organizations_by_key: Dict[str, EntityMention] = {}
+        seen_work_orgs: set = set()
+        seen_locations: set = set()
+
+        def add_person(value: Any, alias: bool = False) -> None:
+            name = str(value).strip() if value is not None else ""
+            key = name.casefold()
+            if not name or key in seen_people:
+                return
+            seen_people.add(key)
+            mention = _make_named_mention(
+                record,
+                "Person",
+                name,
+                len(persons) + len(aliases),
+                0.8,
+                {"alias": True} if alias else {},
+            )
+            (aliases if alias else persons).append(mention)
+
+        def add_organization(value: Any, for_work_relationship: bool = False) -> None:
+            name = str(value).strip() if value is not None else ""
+            key = name.casefold()
+            if not name:
+                return
+            mention = organizations_by_key.get(key)
+            if mention is None:
+                mention = _make_named_mention(
+                    record, "Organization", name, len(orgs), 0.85
+                )
+                organizations_by_key[key] = mention
+                orgs.append(mention)
+            if for_work_relationship and key not in seen_work_orgs:
+                work_orgs.append(mention)
+                seen_work_orgs.add(key)
+
+        def add_location(value: Any) -> None:
+            name = str(value).strip() if value is not None else ""
+            name = _LOCATION_DATE_RE.sub("", name).strip(" ,")
+            key = name.casefold()
+            if not name or key in seen_locations:
+                return
+            seen_locations.add(key)
+            locations.append(_make_named_mention(
+                record, "Location", name, len(locations), 0.8
+            ))
+
+        def values(value: Any) -> List[Any]:
+            return value if isinstance(value, list) else [value]
+
+        for field in (
+            "accused", "suspects", "known_associates", "persons_of_interest",
+            "complainant_name",
+        ):
+            for item in values(payload.get(field)):
+                if isinstance(item, dict):
+                    name = item.get("name")
+                    add_person(name)
+                    for alias in values(item.get("alias")) + values(item.get("aliases")):
+                        if alias:
+                            add_person(alias, alias=True)
+                    for associate in values(item.get("known_associates")):
+                        if isinstance(associate, dict):
+                            add_person(associate.get("name"))
+                            for alias in values(associate.get("alias")):
+                                if alias:
+                                    add_person(alias, alias=True)
+                        elif associate:
+                            add_person(associate)
+                    add_organization(item.get("company"))
+                    for location_field in ("last_seen", "location"):
+                        add_location(item.get(location_field))
+                elif item:
+                    add_person(item)
+
+        for field in (
+            "organizations_involved", "companies_involved", "company_name",
+            "organization", "company",
+        ):
+            for item in values(payload.get(field)):
+                name = item.get("name") if isinstance(item, dict) else item
+                add_organization(name, for_work_relationship=True)
+
+        for field in ("locations_mentioned", "places_mentioned", "location"):
+            for item in values(payload.get(field)):
+                name = item.get("name") if isinstance(item, dict) else item
+                add_location(name)
+
+        entities = persons + aliases + orgs + locations
 
         # WORKS_FOR: each person who appears alongside an organization
-        if persons and orgs:
-            org = orgs[0]  # relate to the first (most prominent) org
+        if persons and work_orgs:
+            org = work_orgs[0]  # relate to the first (most prominent) org
             for person in persons:
                 rel = RelationshipMention(
                     relationship_mention_id=_make_rel_id(
@@ -433,33 +540,19 @@ class RegexExtractor:
         persons: List[EntityMention] = []
         for i, p in enumerate(persons_raw if isinstance(persons_raw, list) else []):
             name = (p.get("name", "") if isinstance(p, dict) else str(p)).strip()
+            if not name and isinstance(p, dict):
+                description = str(p.get("description", ""))
+                identified = _IDENTIFIED_PERSON_RE.search(description)
+                name = identified.group(1) if identified else ""
             if name:
-                m = EntityMention(
-                    mention_id=_make_mention_id(record.record_id, "Person", name, i),
-                    record_id=record.record_id,
-                    dataset=record.dataset,
-                    entity_type="Person",
-                    raw_text=name,
-                    normalized_value=None,
-                    attributes={},
-                    extraction_method="regex",
-                    confidence=0.75,
-                )
+                m = _make_named_mention(record, "Person", name, i, 0.75)
                 persons.append(m)
         entities.extend(persons)
 
         m_loc: Optional[EntityMention] = None
         if location_raw:
-            m_loc = EntityMention(
-                mention_id=_make_mention_id(record.record_id, "Location", location_raw),
-                record_id=record.record_id,
-                dataset=record.dataset,
-                entity_type="Location",
-                raw_text=location_raw,
-                normalized_value=None,
-                attributes={},
-                extraction_method="regex",
-                confidence=0.8,
+            m_loc = _make_named_mention(
+                record, "Location", location_raw, 0, 0.8
             )
             entities.append(m_loc)
 
@@ -511,27 +604,37 @@ class RegexExtractor:
 
         display_name = str(payload.get("display_name", "")).strip()
         account_name = str(payload.get("account_name", "")).strip()
+        company = str(payload.get("company", "")).strip()
+        location_tag = str(payload.get("location_tag", "")).strip()
         platform = payload.get("platform", "")
         raw_name = display_name or account_name
 
         if raw_name:
-            # Heuristic: company/org indicators → Organization, else Person
-            org_indicators = ["Ltd", "Pvt", "Inc", "Corp", "Co.", "Enterprise", "FZE", "LLC"]
-            is_org = any(ind.lower() in raw_name.lower() for ind in org_indicators)
-            etype = "Organization" if is_org else "Person"
-
-            m = EntityMention(
-                mention_id=_make_mention_id(record.record_id, etype, raw_name),
-                record_id=record.record_id,
-                dataset=record.dataset,
-                entity_type=etype,  # type: ignore[arg-type]
-                raw_text=raw_name,
-                normalized_value=None,
-                attributes={"platform": platform, "account_name": account_name},
-                extraction_method="regex",
-                confidence=0.7,
+            etype: EntityType = (
+                "Organization" if _is_organization_name(raw_name) else "Person"
             )
-            entities.append(m)
+            entities.append(_make_named_mention(
+                record,
+                etype,
+                raw_name,
+                0,
+                0.7,
+                {"platform": platform, "account_name": account_name},
+            ))
+
+        if company and not any(
+            entity.entity_type == "Organization"
+            and entity.raw_text.casefold() == company.casefold()
+            for entity in entities
+        ):
+            entities.append(_make_named_mention(
+                record, "Organization", company, len(entities), 0.85
+            ))
+
+        if location_tag:
+            entities.append(_make_named_mention(
+                record, "Location", location_tag, len(entities), 0.8
+            ))
 
         return entities, []
 
@@ -546,25 +649,38 @@ class RegexExtractor:
     # ------------------------------------------------------------------
 
     def _scan_text(
-        self, record: RawRecord, text: str, known_values: set
+        self,
+        record: RawRecord,
+        text: str,
+        known_values: set,
+        known_entities: set,
     ) -> List[EntityMention]:
-        """Scan free text for phones, vehicle plates, and bank accounts."""
+        """Scan free text for identifiers, named organizations, and hotel locations."""
         extra: List[EntityMention] = []
 
         # Phones
         for m in _PHONE_RE.finditer(text):
             raw = m.group(0).strip()
             normalized = m.group(1)
-            if normalized not in known_values and raw not in known_values:
+            if (
+                normalized not in known_values
+                and raw not in known_values
+                and ("Phone", normalized.casefold()) not in known_entities
+            ):
                 em = self._make_phone_mention(record, normalized, len(extra))
                 known_values.add(normalized)
+                known_entities.add(("Phone", em.raw_text.casefold()))
                 extra.append(em)
 
         # Vehicle plates
         for m in _VEHICLE_RE.finditer(text):
             raw = m.group(0).strip()
             normalized = re.sub(r"[\s\-]", "", raw).upper()
-            if normalized not in known_values and raw not in known_values:
+            if (
+                normalized not in known_values
+                and raw not in known_values
+                and ("Vehicle", raw.casefold()) not in known_entities
+            ):
                 em = EntityMention(
                     mention_id=_make_mention_id(record.record_id, "Vehicle", raw, len(extra)),
                     record_id=record.record_id,
@@ -577,12 +693,13 @@ class RegexExtractor:
                     confidence=0.85,
                 )
                 known_values.add(normalized)
+                known_entities.add(("Vehicle", em.raw_text.casefold()))
                 extra.append(em)
 
         # Bank account numbers
         for m in _BANK_ACCOUNT_RE.finditer(text):
             raw = m.group(1).strip()
-            if raw not in known_values:
+            if raw not in known_values and ("BankAccount", raw.casefold()) not in known_entities:
                 em = EntityMention(
                     mention_id=_make_mention_id(record.record_id, "BankAccount", raw, len(extra)),
                     record_id=record.record_id,
@@ -595,7 +712,28 @@ class RegexExtractor:
                     confidence=0.9,
                 )
                 known_values.add(raw)
+                known_entities.add(("BankAccount", em.raw_text.casefold()))
                 extra.append(em)
+
+        for m in _ORG_TEXT_RE.finditer(text):
+            raw = m.group(0).strip(" \t\r\n,;:.!?")
+            key = ("Organization", raw.casefold())
+            if raw and key not in known_entities:
+                extra.append(_make_named_mention(
+                    record, "Organization", raw, len(extra), 0.8
+                ))
+                known_values.add(raw)
+                known_entities.add(key)
+
+        for m in _HOTEL_LOCATION_RE.finditer(text):
+            raw = re.sub(r"\s+", " ", m.group(0)).strip(" \t\r\n,;:.!?")
+            key = ("Location", raw.casefold())
+            if raw and key not in known_entities:
+                extra.append(_make_named_mention(
+                    record, "Location", raw, len(extra), 0.8
+                ))
+                known_values.add(raw)
+                known_entities.add(key)
 
         return extra
 

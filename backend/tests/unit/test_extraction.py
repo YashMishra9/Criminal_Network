@@ -667,3 +667,104 @@ def test_full_pipeline_on_h1_synthetic_dataset():
         _assert_no_case_entity_type(result.entities)
         _assert_valid_entity_types(result.entities)
         _assert_valid_rel_types(result.relationships)
+
+
+def test_vehicle_company_owner_is_an_organization_without_owns_edge():
+    record = _make_record(
+        "veh_company_001",
+        "vehicle_registry",
+        {
+            "registration_number": "MH-01-AB-1234",
+            "registered_owner": "Acme Holdings Ltd",
+        },
+        "Vehicle MH-01-AB-1234 registered to Acme Holdings Ltd",
+    )
+
+    entities, relationships = RegexExtractor().extract(record)
+
+    owner = next(
+        mention for mention in entities if mention.raw_text == "Acme Holdings Ltd"
+    )
+    assert owner.entity_type == "Organization"
+    assert not any(
+        rel.relationship_type == "OWNS" and rel.from_mention_id == owner.mention_id
+        for rel in relationships
+    )
+
+
+def test_deduplicated_company_field_retains_works_for_relationship():
+    record = _make_record(
+        "pr_company_001",
+        "police_report",
+        {
+            "persons_of_interest": [
+                {"name": "Jane Smith", "company": "Acme Holdings Ltd"},
+            ],
+            "organizations_involved": ["Acme Holdings Ltd"],
+        },
+        "",
+    )
+
+    entities, relationships = RegexExtractor().extract(record)
+    person = next(m for m in entities if m.raw_text == "Jane Smith")
+    organization = next(m for m in entities if m.raw_text == "Acme Holdings Ltd")
+
+    assert any(
+        rel.relationship_type == "WORKS_FOR"
+        and rel.from_mention_id == person.mention_id
+        and rel.to_mention_id == organization.mention_id
+        for rel in relationships
+    )
+
+
+def test_h1_answer_key_mentions_are_extracted():
+    """Every answer-key raw mention must be emitted with its declared entity type."""
+    import json
+    from pathlib import Path
+    from app.ingestion.synthetic_adapter import SyntheticAdapter
+
+    data_root = Path(__file__).resolve().parents[3] / "data" / "synthetic"
+    answer_key = json.loads(
+        (data_root / "answer_key.json").read_text(encoding="utf-8")
+    )
+    records = {
+        record.record_id: record
+        for record in SyntheticAdapter(base_path=data_root).fetch_batch()
+    }
+    extractor = Extractor(llm_extractor=None)
+    extracted = {
+        record_id: extractor.extract_one(record).entities
+        for record_id, record in records.items()
+    }
+    missing = []
+
+    for canonical in answer_key["canonical_entities"]:
+        for raw_mention in canonical["raw_mentions"]:
+            source_path = data_root / Path(raw_mention["source_file"])
+            source_data = json.loads(source_path.read_text(encoding="utf-8"))
+            if "records" in raw_mention:
+                record_ids = raw_mention["records"]
+            elif "record_id" in raw_mention:
+                record_ids = [raw_mention["record_id"]]
+            elif isinstance(source_data, list):
+                record_ids = [item["record_id"] for item in source_data]
+            else:
+                record_ids = [source_data["record_id"]]
+
+            for record_id in record_ids:
+                matches = [
+                    mention
+                    for mention in extracted[record_id]
+                    if mention.entity_type == canonical["entity_type"]
+                    and mention.raw_text.casefold() == raw_mention["raw_text"].casefold()
+                ]
+                if not matches:
+                    missing.append(
+                        f"{canonical['expected_entity_id']}:{record_id}:"
+                        f"{canonical['entity_type']}:{raw_mention['raw_text']}"
+                    )
+
+    assert not missing, (
+        f"{len(missing)} H1 answer-key mentions were not extracted:\n"
+        + "\n".join(missing)
+    )
