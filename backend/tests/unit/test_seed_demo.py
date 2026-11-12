@@ -291,15 +291,65 @@ class TestLoadAndExtractFunction:
         mock_adapter = MagicMock()
         mock_adapter.fetch_batch.return_value = [fake_record]
 
-        with patch("app.extraction.extractor.Extractor.extract_one", return_value=fake_result) as mock_extract_one:
-            mod = _load_seed_demo()
-            records, entity_map, rel_map = mod._load_and_extract(mock_adapter)
+        from app.ingestion.orchestrator import IngestionOrchestrator
+        run_batch = IngestionOrchestrator.run_batch
+        with patch(
+            "app.ingestion.orchestrator.IngestionOrchestrator.run_batch",
+            autospec=True,
+            side_effect=run_batch,
+        ) as mock_run_batch:
+            with patch(
+                "app.extraction.extractor.Extractor.extract_one",
+                return_value=fake_result,
+            ) as mock_extract_one:
+                mod = _load_seed_demo()
+                records, entity_map, rel_map = mod._load_and_extract(mock_adapter)
 
+        mock_run_batch.assert_called_once()
         # extract_one must have been called once with the fake record
         mock_extract_one.assert_called_once_with(fake_record)
         assert len(records) == 1
         assert "fir_001" in entity_map
         assert "fir_001" in rel_map
+
+    def test_load_and_extract_rejects_live_public_records(self):
+        """The demo seeder must not pass live_public records into its extractor."""
+        from app.contracts.raw_record import RawRecord
+
+        fake_record = RawRecord(
+            record_id="live_001",
+            dataset="live_public",
+            source_type="FIR",
+            source_adapter_id="live_v1",
+            ingested_at="2024-01-01T00:00:00Z",
+            payload={},
+        )
+        mock_adapter = MagicMock()
+        mock_adapter.fetch_batch.return_value = [fake_record]
+
+        with pytest.raises(ValueError, match="accepts only 'synthetic_demo'"):
+            _load_seed_demo()._load_and_extract(mock_adapter)
+
+    def test_load_and_extract_rejects_duplicate_record_ids(self):
+        """Repeated source records must not overwrite previously extracted output."""
+        from app.contracts.raw_record import RawRecord
+        from app.extraction.extractor import ExtractionResult
+
+        fake_record = RawRecord(
+            record_id="fir_001",
+            dataset="synthetic_demo",
+            source_type="FIR",
+            source_adapter_id="synthetic_v1",
+            ingested_at="2024-01-01T00:00:00Z",
+            payload={},
+        )
+        fake_result = ExtractionResult(record_id="fir_001", entities=[], relationships=[])
+        mock_adapter = MagicMock()
+        mock_adapter.fetch_batch.return_value = [fake_record, fake_record]
+
+        with patch("app.extraction.extractor.Extractor.extract_one", return_value=fake_result):
+            with pytest.raises(ValueError, match="duplicate record_id"):
+                _load_seed_demo()._load_and_extract(mock_adapter)
 
     def test_load_and_extract_does_not_call_extract(self):
         """_load_and_extract() must NOT call the non-existent extractor.extract() method."""
@@ -326,6 +376,30 @@ class TestLoadAndExtractFunction:
             records, entity_map, rel_map = mod._load_and_extract(mock_adapter)
 
         assert records == [fake_record]
+
+
+# ===========================================================================
+# Synthetic cleanup
+# ===========================================================================
+
+class TestClearSyntheticData:
+    """Ensure opt-in cleanup removes decisions linked to synthetic entities."""
+
+    def test_clear_removes_scoped_resolution_decisions_before_dataset_nodes(self):
+        session = MagicMock()
+        session_context = MagicMock()
+        session_context.__enter__.return_value = session
+
+        with patch("app.graph.connection.get_session", return_value=session_context):
+            _load_seed_demo()._clear_synthetic_data()
+
+        assert session.run.call_count == 2
+        decision_query = session.run.call_args_list[0].args[0]
+        dataset_query = session.run.call_args_list[1].args[0]
+        assert "entity {dataset: 'synthetic_demo'}" in decision_query
+        assert "-[:RESOLVED_FROM]->(rd:ResolutionDecision)" in decision_query
+        assert "DETACH DELETE rd" in decision_query
+        assert "MATCH (n {dataset: 'synthetic_demo'}) DETACH DELETE n" in dataset_query
 
 
 # ===========================================================================

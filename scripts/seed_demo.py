@@ -9,8 +9,8 @@ Usage:
 What this script does:
   1. (Optionally) clears all synthetic_demo data from Neo4j.
   2. Applies the Neo4j schema (C1 — idempotent).
-  3. Loads all H1 synthetic records via the synthetic adapter (B2).
-  4. Extracts entities/relationships from each record (B3–B5).
+  3. Loads all H1 synthetic records through B4's ingestion orchestrator (B2–B4).
+  4. Extracts entities/relationships from each record (B5; optional B6 is disabled).
   5. Runs batch entity resolution (B7 — BatchResolver).
   6. Writes all Evidence nodes (C3 — write_evidence, idempotent).
   7. Writes all CanonicalEntity nodes (C2 — write_entity).
@@ -31,9 +31,11 @@ Contract Invariants enforced:
 """
 
 import argparse
+import json
 import logging
 import sys
 import uuid
+from collections import defaultdict
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Dict, List, Optional, Tuple
@@ -56,6 +58,7 @@ from app.graph.write_layer import (
     write_relationship,
     write_resolution_decision,
 )
+from app.ingestion.orchestrator import IngestionOrchestrator
 from app.ingestion.synthetic_adapter import SyntheticAdapter
 from app.resolution.resolver import BatchResolver
 
@@ -76,8 +79,20 @@ def _iso_now() -> str:
     return datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
 
 
-def _new_uuid() -> str:
-    return str(uuid.uuid4())
+def _stable_uuid(kind: str, identity: object) -> str:
+    """Create a repeatable graph ID from stable pipeline identity."""
+    identity_json = json.dumps(
+        identity, ensure_ascii=False, sort_keys=True, separators=(",", ":")
+    )
+    return str(uuid.uuid5(uuid.NAMESPACE_URL, f"criminal-network:{kind}:{identity_json}"))
+
+
+def _is_uuid(value: str) -> bool:
+    try:
+        uuid.UUID(value)
+    except ValueError:
+        return False
+    return True
 
 
 def _clear_synthetic_data() -> None:
@@ -85,6 +100,14 @@ def _clear_synthetic_data() -> None:
     from app.graph.connection import get_session
     logger.info("Clearing existing synthetic_demo data …")
     with get_session() as session:
+        session.run(
+            """
+            MATCH (entity {dataset: 'synthetic_demo'})
+                  -[:RESOLVED_FROM]->(rd:ResolutionDecision)
+            WITH DISTINCT rd
+            DETACH DELETE rd
+            """
+        )
         session.run("MATCH (n {dataset: 'synthetic_demo'}) DETACH DELETE n")
     logger.info("Cleared.")
 
@@ -94,22 +117,45 @@ def _clear_synthetic_data() -> None:
 # ---------------------------------------------------------------------------
 
 def _load_and_extract(adapter: SyntheticAdapter) -> Tuple[
-    List,         # raw_records
-    Dict,         # entity_mentions: record_id -> List[EntityMention]
-    Dict,         # rel_mentions: record_id -> List[RelationshipMention]
+    List,  # raw_records
+    Dict,  # entity_mentions: record_id -> List[EntityMention]
+    Dict,  # rel_mentions: record_id -> List[RelationshipMention]
 ]:
-    records = adapter.fetch_batch()
-    logger.info("Loaded %d synthetic records", len(records))
-
     # build_extractor(with_llm=False) → guaranteed offline, LLM-free path (Contract Invariant 4).
     extractor: Extractor = build_extractor(with_llm=False)
+    records = []
     all_entity_mentions: Dict = {}
     all_rel_mentions: Dict = {}
 
-    for record in records:
-        result = extractor.extract_one(record)
-        all_entity_mentions[record.record_id] = result.entities
-        all_rel_mentions[record.record_id] = result.relationships
+    def extract_batch(batch) -> None:
+        for record in batch:
+            if record.dataset != DATASET:
+                raise ValueError(
+                    f"seed_demo accepts only {DATASET!r} records; "
+                    f"record {record.record_id!r} belongs to {record.dataset!r}"
+                )
+            if record.record_id in all_entity_mentions:
+                raise ValueError(
+                    f"Synthetic adapter returned duplicate record_id "
+                    f"{record.record_id!r}"
+                )
+            result = extractor.extract_one(record)
+            records.append(record)
+            all_entity_mentions[record.record_id] = result.entities
+            all_rel_mentions[record.record_id] = result.relationships
+
+    orchestrator = IngestionOrchestrator(
+        synthetic_adapter=adapter,
+        consumer=extract_batch,
+        live_adapter_enabled=False,
+    )
+    ingested = orchestrator.run_batch()
+    if ingested != len(records):
+        raise RuntimeError(
+            f"IngestionOrchestrator handed off {ingested} records but extraction "
+            f"received {len(records)}"
+        )
+    logger.info("Loaded and extracted %d synthetic records through B4", ingested)
 
     total_entities = sum(len(v) for v in all_entity_mentions.values())
     total_rels = sum(len(v) for v in all_rel_mentions.values())
@@ -143,7 +189,76 @@ def _resolve_entities(all_entity_mentions: Dict) -> Tuple[
         "Resolution complete: %d canonical entities, %d decisions",
         len(entities), len(decisions),
     )
-    return entities, decisions
+    return _stabilize_resolution_ids(entities, decisions)
+
+
+def _stabilize_resolution_ids(
+    entities: List[CanonicalEntity],
+    decisions: List[ResolutionDecision],
+) -> Tuple[List[CanonicalEntity], List[ResolutionDecision]]:
+    """Keep graph IDs stable across identical B7 runs and repeated seeding."""
+    entity_id_map: Dict[str, str] = {}
+    stable_entities: List[CanonicalEntity] = []
+    seen_entity_ids = set()
+
+    for entity in entities:
+        mention_ids = sorted(entity.resolved_from)
+        if len(mention_ids) != len(set(mention_ids)):
+            raise ValueError(
+                f"Resolver returned duplicate mention IDs for entity {entity.entity_id!r}"
+            )
+        identity = (entity.dataset, entity.entity_type, mention_ids)
+        stable_entity_id = (
+            _stable_uuid("entity", identity)
+            if _is_uuid(entity.entity_id)
+            else entity.entity_id
+        )
+        if stable_entity_id in seen_entity_ids:
+            raise ValueError("Resolver returned duplicate canonical entity identities")
+        seen_entity_ids.add(stable_entity_id)
+        entity_id_map[entity.entity_id] = stable_entity_id
+        stable_entities.append(
+            entity.model_copy(update={"entity_id": stable_entity_id})
+        )
+
+    decision_occurrences = defaultdict(int)
+    stable_decisions: List[ResolutionDecision] = []
+    for decision in decisions:
+        stable_entity_id = entity_id_map.get(decision.entity_id)
+        if stable_entity_id is None:
+            raise ValueError(
+                f"Resolution decision {decision.decision_id!r} refers to unknown "
+                f"entity {decision.entity_id!r}"
+            )
+        if len(decision.mention_ids) != len(decision.source_record_ids):
+            raise ValueError(
+                f"Resolution decision {decision.decision_id!r} has mismatched "
+                "mention_ids and source_record_ids"
+            )
+
+        identity = (
+            stable_entity_id,
+            decision.outcome,
+            decision.method,
+            tuple(sorted(zip(decision.mention_ids, decision.source_record_ids))),
+            tuple(sorted(decision.matched_on)),
+            decision.score,
+        )
+        occurrence = decision_occurrences[identity]
+        decision_occurrences[identity] += 1
+        stable_decision_id = (
+            _stable_uuid("resolution_decision", (identity, occurrence))
+            if _is_uuid(decision.decision_id)
+            else decision.decision_id
+        )
+        stable_decisions.append(
+            decision.model_copy(update={
+                "entity_id": stable_entity_id,
+                "decision_id": stable_decision_id,
+            })
+        )
+
+    return stable_entities, stable_decisions
 
 
 # ---------------------------------------------------------------------------
@@ -207,7 +322,6 @@ def _write_all_relationships(
     all_rel_mentions: Dict,
     entities: List[CanonicalEntity],
     evidence_map: Dict[str, Evidence],
-    all_entity_mentions: Dict,
 ) -> None:
     """Build Relationship objects from RelationshipMentions and write them to the graph.
 
@@ -223,30 +337,30 @@ def _write_all_relationships(
             mention_to_entity[mid] = entity.entity_id
 
     written = 0
-    skipped = 0
 
     for record_id, rel_mentions in all_rel_mentions.items():
         evidence = evidence_map.get(record_id)
         if not evidence:
-            logger.warning("No evidence for record_id=%r — skipping %d rel mentions",
-                           record_id, len(rel_mentions))
-            skipped += len(rel_mentions)
-            continue
+            raise RuntimeError(
+                f"No evidence was materialized for relationship source "
+                f"record {record_id!r}"
+            )
 
         for rm in rel_mentions:
+            if rm.dataset != DATASET or evidence.dataset != DATASET:
+                raise ValueError(
+                    f"Relationship {rm.relationship_mention_id!r} or its evidence "
+                    f"is not in {DATASET!r}"
+                )
             from_entity_id = mention_to_entity.get(rm.from_mention_id)
             to_entity_id = mention_to_entity.get(rm.to_mention_id)
 
             if not from_entity_id or not to_entity_id:
-                logger.debug(
-                    "Skipping RelMention %s: unresolved endpoint(s) "
-                    "(from=%r, to=%r)",
-                    rm.relationship_mention_id,
-                    rm.from_mention_id,
-                    rm.to_mention_id,
+                raise RuntimeError(
+                    f"Relationship mention {rm.relationship_mention_id!r} has "
+                    f"unresolved endpoint(s): from={rm.from_mention_id!r}, "
+                    f"to={rm.to_mention_id!r}"
                 )
-                skipped += 1
-                continue
 
             # Derive valid_from from occurred_at (RelationshipMention field, DOC3 §1.3),
             # falling back to the record-level Evidence.ingested_at when not set.
@@ -256,13 +370,15 @@ def _write_all_relationships(
             if not occurred_at:
                 attrs["timestamp_is_fallback"] = True
 
-            relationship_id = _new_uuid()
+            relationship_id = _stable_uuid(
+                "relationship", (rm.dataset, rm.relationship_mention_id)
+            )
             rel = Relationship(
                 relationship_id=relationship_id,
                 relationship_type=rm.relationship_type,
                 from_entity_id=from_entity_id,
                 to_entity_id=to_entity_id,
-                dataset=DATASET,
+                dataset=rm.dataset,
                 attributes=attrs,
                 valid_from=valid_from,
                 evidence_ids=[evidence.evidence_id],
@@ -270,14 +386,10 @@ def _write_all_relationships(
                 updated_at=_iso_now(),
             )
 
-            try:
-                write_relationship(rel, evidence_list=[evidence])
-                written += 1
-            except ValueError as exc:
-                logger.error("write_relationship failed for %s: %s", relationship_id, exc)
-                skipped += 1
+            write_relationship(rel, evidence_list=[evidence])
+            written += 1
 
-    logger.info("Wrote %d Relationships; skipped %d", written, skipped)
+    logger.info("Wrote %d Relationships", written)
 
 
 # ---------------------------------------------------------------------------
@@ -300,7 +412,7 @@ def seed(clear: bool = False) -> None:
     logger.info("Applying Neo4j schema …")
     apply_schema()
 
-    # B2: Load synthetic records
+    # B2–B4: Load records through the synthetic adapter and ingestion orchestrator.
     adapter = SyntheticAdapter()
     records, all_entity_mentions, all_rel_mentions = _load_and_extract(adapter)
 
@@ -317,7 +429,7 @@ def seed(clear: bool = False) -> None:
     _write_all_decisions(decisions)
 
     # C2: Write Relationships + EdgeRef + SUPPORTS edges
-    _write_all_relationships(all_rel_mentions, entities, evidence_map, all_entity_mentions)
+    _write_all_relationships(all_rel_mentions, entities, evidence_map)
 
     logger.info("=== seed_demo.py complete ===")
 
