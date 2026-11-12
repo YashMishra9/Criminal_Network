@@ -42,10 +42,9 @@ ENV DEFAULT_DATASET=synthetic_demo
 # Override explicitly only when demoing the optional live-data extension.
 ENV LIVE_ADAPTER_ENABLED=false
 
-# Neo4j — placeholder values; MUST be overridden via platform secrets/env vars.
-ENV NEO4J_URI=bolt://localhost:7687
+# Neo4j connection settings must be supplied by platform environment variables.
+# Production config validation rejects missing placeholder connection settings.
 ENV NEO4J_USER=neo4j
-ENV NEO4J_PASSWORD=changeme
 
 # LLM provider — defaults to mock so the backend starts without any API key.
 ENV LLM_PROVIDER=mock

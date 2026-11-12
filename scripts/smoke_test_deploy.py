@@ -26,7 +26,6 @@ Exit codes:
     1 — one or more checks failed
 """
 
-import json
 import os
 import subprocess
 import sys
@@ -62,7 +61,7 @@ def run(cmd: list, **kwargs) -> subprocess.CompletedProcess:
 
 def check(condition: bool, message: str) -> bool:
     """Print PASS/FAIL for a check and return the result."""
-    status = "✅ PASS" if condition else "❌ FAIL"
+    status = "PASS" if condition else "FAIL"
     print(f"  {status} — {message}")
     return condition
 
@@ -117,11 +116,8 @@ def step_start_container() -> bool:
             "--name", CONTAINER_NAME,
             "--detach",
             "-p", f"{HOST_PORT}:{CONTAINER_PORT}",
-            # Override NEO4J settings so the app starts without a real DB
-            "-e", "ENVIRONMENT=production",
-            "-e", "NEO4J_URI=bolt://localhost:7687",
-            "-e", "NEO4J_USER=neo4j",
-            "-e", "NEO4J_PASSWORD=smoketest",
+            # The smoke check exercises HTTP startup, not production DB connectivity.
+            "-e", "ENVIRONMENT=test",
             # Verify Contract Invariant 7: LIVE_ADAPTER_ENABLED must remain false
             # (no override here — we rely on the image default)
             IMAGE_TAG,
@@ -175,9 +171,13 @@ def main() -> int:
     print("=" * 60)
 
     # Check Docker is available
-    docker_check = run(["docker", "info"])
+    try:
+        docker_check = run(["docker", "info"])
+    except FileNotFoundError:
+        print("\nDocker CLI is not installed or is not available on PATH.")
+        return 1
     if docker_check.returncode != 0:
-        print("\n❌ Docker daemon is not running or not accessible.")
+        print("\nDocker daemon is not running or not accessible.")
         print("   Start Docker Desktop (Windows/macOS) or the Docker service (Linux).")
         return 1
 
@@ -185,12 +185,12 @@ def main() -> int:
 
     results.append(step_build_image())
     if not results[-1]:
-        print("\n⛔ Build failed — skipping runtime checks.")
+        print("\nBuild failed — skipping runtime checks.")
         return 1
 
     results.append(step_start_container())
     if not results[-1]:
-        print("\n⛔ Container failed to start — skipping runtime checks.")
+        print("\nContainer failed to start — skipping runtime checks.")
         return 1
 
     results.append(step_health_check())
@@ -201,10 +201,10 @@ def main() -> int:
     passed = sum(results)
     total = len(results)
     if all(results):
-        print(f"✅ All {total} checks passed — deployment smoke test PASSED.")
+        print(f"All {total} checks passed — deployment smoke test PASSED.")
         return 0
     else:
-        print(f"❌ {total - passed}/{total} checks failed — deployment smoke test FAILED.")
+        print(f"{total - passed}/{total} checks failed — deployment smoke test FAILED.")
         return 1
 
 

@@ -11,7 +11,7 @@ scripts/smoke_test_deploy.py and is run as a manual / CI step.
 Tests (per H2 §12/§13):
   - backend/Dockerfile exists and is syntactically parseable.
   - render.yaml exists and contains required service definition.
-  - railway.toml exists and references the correct Dockerfile path.
+  - Railway setup instructions use the backend Dockerfile as the service root.
   - frontend/vercel.json exists and is valid JSON.
   - README.md exists and contains the deployment section.
   - Contract Invariant 7 (DOC3): LIVE_ADAPTER_ENABLED=false is present in
@@ -20,10 +20,10 @@ Tests (per H2 §12/§13):
     (H2 §17 constraint).
 """
 
+import importlib.util
 import json
-import os
 import re
-import tomllib
+import subprocess
 from pathlib import Path
 
 import pytest
@@ -41,6 +41,16 @@ SCRIPTS_DIR = REPO_ROOT / "scripts"
 
 def _path(relative: str) -> Path:
     return REPO_ROOT / relative
+
+
+def _load_smoke_test_module():
+    spec = importlib.util.spec_from_file_location(
+        "smoke_test_deploy", _path("scripts/smoke_test_deploy.py")
+    )
+    assert spec is not None and spec.loader is not None
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
 
 
 # ===========================================================================
@@ -64,6 +74,12 @@ def test_dockerfile_sets_live_adapter_enabled_false():
         "backend/Dockerfile must set ENV LIVE_ADAPTER_ENABLED=false "
         "(Contract Invariant 7 — DOC3)"
     )
+
+
+def test_dockerfile_does_not_set_placeholder_neo4j_credentials():
+    """Production deployments must receive Neo4j settings from platform secrets."""
+    content = _path("backend/Dockerfile").read_text(encoding="utf-8")
+    assert not re.search(r"^ENV\s+NEO4J_(URI|PASSWORD)\b", content, re.MULTILINE)
 
 
 def test_dockerfile_binds_to_port_env_var():
@@ -117,6 +133,14 @@ def test_render_yaml_defines_web_service():
     )
 
 
+def test_render_docker_build_uses_backend_context():
+    parsed = yaml.safe_load(_path("render.yaml").read_text(encoding="utf-8"))
+    service = next(item for item in parsed["services"] if item.get("type") == "web")
+    assert service["dockerContext"] == "backend"
+    assert service["dockerfilePath"] == "backend/Dockerfile"
+    assert (REPO_ROOT / service["dockerfilePath"]).is_file()
+
+
 def test_render_yaml_references_dockerfile():
     content = _path("render.yaml").read_text(encoding="utf-8")
     assert "Dockerfile" in content or "dockerfile" in content.lower(), (
@@ -126,60 +150,16 @@ def test_render_yaml_references_dockerfile():
 
 def test_render_yaml_sets_live_adapter_enabled_false():
     """Contract Invariant 7: render.yaml must commit LIVE_ADAPTER_ENABLED=false."""
-    content = _path("render.yaml").read_text(encoding="utf-8")
-    # The value can appear as YAML string "false" or boolean false
-    assert "LIVE_ADAPTER_ENABLED" in content, (
-        "render.yaml must set LIVE_ADAPTER_ENABLED (Contract Invariant 7)"
-    )
-    # Ensure it's set to false (as string or bool — both acceptable)
-    assert re.search(r'LIVE_ADAPTER_ENABLED.*["\']?false["\']?', content, re.IGNORECASE), (
-        "render.yaml must set LIVE_ADAPTER_ENABLED to false (Contract Invariant 7)"
-    )
+    parsed = yaml.safe_load(_path("render.yaml").read_text(encoding="utf-8"))
+    service = next(item for item in parsed["services"] if item.get("type") == "web")
+    variables = {item["key"]: item["value"] for item in service["envVars"]}
+    assert str(variables["LIVE_ADAPTER_ENABLED"]).lower() == "false"
 
 
 def test_render_yaml_sets_default_dataset_synthetic_demo():
     content = _path("render.yaml").read_text(encoding="utf-8")
     assert "synthetic_demo" in content, (
         "render.yaml must set DEFAULT_DATASET=synthetic_demo"
-    )
-
-
-# ===========================================================================
-# railway.toml
-# ===========================================================================
-
-def test_railway_toml_exists():
-    assert _path("railway.toml").exists(), "railway.toml must exist (H2 §9)"
-
-
-def test_railway_toml_is_valid_toml():
-    content = _path("railway.toml").read_bytes()
-    parsed = tomllib.loads(content.decode("utf-8"))
-    assert parsed is not None, "railway.toml must be valid TOML"
-
-
-def test_railway_toml_references_dockerfile():
-    content = _path("railway.toml").read_text(encoding="utf-8")
-    assert "Dockerfile" in content or "dockerfile" in content.lower(), (
-        "railway.toml must reference the backend Dockerfile"
-    )
-
-
-def test_railway_toml_sets_live_adapter_enabled_false():
-    """Contract Invariant 7: railway.toml must commit LIVE_ADAPTER_ENABLED=false."""
-    content = _path("railway.toml").read_text(encoding="utf-8")
-    assert "LIVE_ADAPTER_ENABLED" in content, (
-        "railway.toml must set LIVE_ADAPTER_ENABLED (Contract Invariant 7)"
-    )
-    assert re.search(r'LIVE_ADAPTER_ENABLED\s*=\s*["\']?false["\']?', content, re.IGNORECASE), (
-        "railway.toml must set LIVE_ADAPTER_ENABLED to false (Contract Invariant 7)"
-    )
-
-
-def test_railway_toml_sets_default_dataset():
-    content = _path("railway.toml").read_text(encoding="utf-8")
-    assert "synthetic_demo" in content, (
-        "railway.toml must set DEFAULT_DATASET=synthetic_demo"
     )
 
 
@@ -205,12 +185,24 @@ def test_vercel_json_specifies_nextjs_framework():
     )
 
 
-def test_vercel_json_has_api_base_url_env():
+def test_vercel_json_uses_supported_schema_fields():
     parsed = json.loads(_path("frontend/vercel.json").read_text(encoding="utf-8"))
-    env = parsed.get("env", {})
-    assert "NEXT_PUBLIC_API_BASE_URL" in env, (
-        "frontend/vercel.json must define NEXT_PUBLIC_API_BASE_URL in env"
-    )
+    allowed = {
+        "$schema",
+        "framework",
+        "buildCommand",
+        "outputDirectory",
+        "installCommand",
+        "headers",
+    }
+    assert parsed.get("$schema") == "https://openapi.vercel.sh/vercel.json"
+    assert set(parsed) <= allowed
+
+
+def test_vercel_json_does_not_hardcode_backend_url():
+    parsed = json.loads(_path("frontend/vercel.json").read_text(encoding="utf-8"))
+    assert "env" not in parsed or "NEXT_PUBLIC_API_BASE_URL" not in parsed["env"]
+    assert "rewrites" not in parsed
 
 
 def test_vercel_json_does_not_include_backend_service():
@@ -270,6 +262,19 @@ def test_readme_references_smoke_test_script():
     )
 
 
+def test_readme_documents_railway_root_directory_setup():
+    content = _path("README.md").read_text(encoding="utf-8")
+    assert "Root Directory** to `/backend`" in content
+    assert "LIVE_ADAPTER_ENABLED=false" in content
+    assert not _path("railway.toml").exists()
+
+
+def test_readme_configures_vercel_api_url_in_project_environment():
+    content = _path("README.md").read_text(encoding="utf-8")
+    assert "`NEXT_PUBLIC_API_BASE_URL`" in content
+    assert "your-backend-url.onrender.com" not in content
+
+
 # ===========================================================================
 # Smoke test script
 # ===========================================================================
@@ -297,6 +302,49 @@ def test_smoke_test_script_checks_invariant7():
         "smoke_test_deploy.py must verify LIVE_ADAPTER_ENABLED=false "
         "(Contract Invariant 7 check)"
     )
+
+
+def test_smoke_container_uses_test_environment_without_neo4j(monkeypatch):
+    smoke_test = _load_smoke_test_module()
+    calls = []
+    success = subprocess.CompletedProcess([], 0, stdout="", stderr="")
+
+    def fake_run(command, **kwargs):
+        calls.append(command)
+        return success
+
+    monkeypatch.setattr(smoke_test, "run", fake_run)
+    monkeypatch.setattr(smoke_test, "check", lambda condition, message: condition)
+
+    assert smoke_test.step_start_container()
+    docker_run = next(command for command in calls if command[:2] == ["docker", "run"])
+    assert docker_run[docker_run.index("-e") + 1] == "ENVIRONMENT=test"
+    assert not any(str(argument).startswith("NEO4J_URI=") for argument in docker_run)
+
+
+def test_smoke_script_reports_missing_docker_cli(monkeypatch, capsys):
+    smoke_test = _load_smoke_test_module()
+
+    def missing_docker(command, **kwargs):
+        raise FileNotFoundError("docker")
+
+    monkeypatch.setattr(smoke_test, "run", missing_docker)
+    assert smoke_test.main() == 1
+    assert "Docker CLI is not installed" in capsys.readouterr().out
+
+
+def test_smoke_script_reports_unavailable_docker_daemon(monkeypatch, capsys):
+    smoke_test = _load_smoke_test_module()
+    calls = []
+
+    def unavailable_docker(command, **kwargs):
+        calls.append(command)
+        return subprocess.CompletedProcess(command, 1, stdout="", stderr="daemon unavailable")
+
+    monkeypatch.setattr(smoke_test, "run", unavailable_docker)
+    assert smoke_test.main() == 1
+    assert calls == [["docker", "info"]]
+    assert "Docker daemon is not running" in capsys.readouterr().out
 
 
 # ===========================================================================

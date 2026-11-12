@@ -81,7 +81,7 @@ The system deploys to three platforms (DOC2 §15):
 | Component | Platform | Config file |
 |---|---|---|
 | Frontend | Vercel | `frontend/vercel.json` |
-| Backend | Render **or** Railway | `render.yaml` / `railway.toml` |
+| Backend | Render (configured) or Railway (manual Dockerfile setup) | `render.yaml` / `backend/Dockerfile` |
 | Database | Neo4j Aura | (managed — no config file) |
 
 > ⚠️ **Contract Invariant 7**: `LIVE_ADAPTER_ENABLED` **must default to `false`** in all deployed configurations. This ensures the demo runs fully offline from external data dependencies. Override it explicitly only when intentionally demonstrating the optional live-data extension.
@@ -96,7 +96,7 @@ The backend is packaged as a Docker container (`backend/Dockerfile`).
 
 1. Create a new Render account or sign in at [render.com](https://render.com).
 2. Click **New → Blueprint** and connect this repository.
-3. Render auto-detects `render.yaml` and creates the `criminal-network-backend` web service.
+3. Render auto-detects `render.yaml` and creates the `criminal-network-backend` web service. Its Docker build uses `backend/` as the context.
 4. In the Render dashboard → **criminal-network-backend → Environment**, add the following **secret** environment variables:
 
    | Variable | Description |
@@ -113,7 +113,7 @@ The backend is packaged as a Docker container (`backend/Dockerfile`).
 
 1. Create a new Railway project at [railway.app](https://railway.app).
 2. Click **New Project → Deploy from GitHub Repo** and connect this repository.
-3. Railway detects `railway.toml` and builds from `backend/Dockerfile`.
+3. Set the service **Root Directory** to `/backend`; Railway will then detect and build from `Dockerfile`.
 4. In the Railway dashboard → **Variables**, add:
 
    | Variable | Description |
@@ -123,7 +123,7 @@ The backend is packaged as a Docker container (`backend/Dockerfile`).
    | `NEO4J_PASSWORD` | Neo4j password |
    | `LLM_API_KEY` | LLM provider API key (omit if `LLM_PROVIDER=mock`) |
 
-5. Leave `LIVE_ADAPTER_ENABLED=false` (already set in `railway.toml`).
+5. Leave `LIVE_ADAPTER_ENABLED=false` (inherited from `backend/Dockerfile`).
 6. Railway will trigger a build and deployment automatically.
 
 ---
@@ -141,8 +141,6 @@ The backend is packaged as a Docker container (`backend/Dockerfile`).
    | `NEXT_PUBLIC_API_BASE_URL` | Your backend URL (e.g. `https://criminal-network-backend.onrender.com/api/v1`) |
 
 6. Click **Deploy**.
-
-> **Update `frontend/vercel.json`**: replace `"https://your-backend-url.onrender.com/api/v1"` with your actual backend URL before the first deploy.
 
 ---
 
