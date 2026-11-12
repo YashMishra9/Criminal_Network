@@ -1,25 +1,37 @@
 """G1 — Case Workspace associations (DOC3 §11)."""
 
+import json
 import logging
 import uuid
 from collections.abc import Callable, Mapping
 from datetime import datetime, timezone
-from typing import Any, Literal, Optional, TypeVar
+from typing import Any, Literal, Optional, TypeVar, Union
 
 from neo4j.exceptions import AuthError, ServiceUnavailable
+from pydantic import BaseModel
 
 from app.contracts.case import Case, EdgeRef, Note
+from app.contracts.entity import CanonicalEntity
+from app.contracts.evidence import Evidence
 from app.contracts.errors import (
     DatasetIsolationViolationError,
     GraphUnavailableError,
     NotFoundError,
     ValidationError,
 )
+from app.contracts.relationship import Relationship
+from app.evidence.resolver import evidence_resolver
 from app.graph.connection import get_session
+from app.llm.client import LLMResultOk, LLMResultUnavailable, get_llm_client
 
 logger = logging.getLogger(__name__)
 
 _DATASETS = frozenset({"synthetic_demo", "live_public"})
+_DISCLAIMER = "This is an investigative lead, not evidence of wrongdoing."
+_LLM_UNAVAILABLE_MESSAGE = (
+    "The AI assistant is temporarily unavailable. The case data remains "
+    "available for manual review; try again shortly."
+)
 _ENTITY_LABELS = (
     "Person",
     "Phone",
@@ -44,6 +56,20 @@ _RELATIONSHIP_TYPES = (
 )
 _AboutType = Literal["entity", "edge_ref", "evidence"]
 _Result = TypeVar("_Result")
+
+
+class CaseSummaryOk(BaseModel):
+    status: Literal["ok"] = "ok"
+    summary: str
+    generated_at: str
+
+
+class CaseSummaryUnavailable(BaseModel):
+    status: Literal["llm_unavailable"] = "llm_unavailable"
+    message: str
+
+
+CaseSummaryResult = Union[CaseSummaryOk, CaseSummaryUnavailable]
 
 
 def _iso_now() -> str:
@@ -91,6 +117,17 @@ class CaseWorkspace:
                 return session.execute_write(work)
         except (ServiceUnavailable, AuthError, OSError) as exc:
             logger.warning("Neo4j unavailable in CaseWorkspace: %s", exc)
+            raise GraphUnavailableError(
+                "Neo4j graph is unavailable. Try again later.",
+                details={"original_error": str(exc)},
+            ) from exc
+
+    def _execute_read(self, work: Callable[[Any], _Result]) -> _Result:
+        try:
+            with get_session() as session:
+                return session.execute_read(work)
+        except (ServiceUnavailable, AuthError, OSError) as exc:
+            logger.warning("Neo4j unavailable while assembling case summary: %s", exc)
             raise GraphUnavailableError(
                 "Neo4j graph is unavailable. Try again later.",
                 details={"original_error": str(exc)},
@@ -622,6 +659,391 @@ class CaseWorkspace:
             )
 
         return self._execute_write(add)
+
+    def _summary_snapshot(
+        self, case_id: str
+    ) -> tuple[
+        Case,
+        list[CanonicalEntity],
+        list[tuple[EdgeRef, Relationship]],
+        list[Note],
+        list[str],
+    ]:
+        def read(tx: Any) -> tuple[
+            Case,
+            list[CanonicalEntity],
+            list[tuple[EdgeRef, Relationship]],
+            list[Note],
+            list[str],
+        ]:
+            case_record = tx.run(
+                """
+                MATCH (c:Case {case_id: $case_id})
+                RETURN c.case_id AS case_id,
+                       c.title AS title,
+                       c.status AS status,
+                       c.dataset AS dataset,
+                       c.created_at AS created_at,
+                       c.updated_at AS updated_at
+                """,
+                {"case_id": case_id},
+            ).single()
+            if case_record is None:
+                raise NotFoundError(
+                    f"Case '{case_id}' not found.", details={"case_id": case_id}
+                )
+            case = Case(
+                case_id=case_record["case_id"],
+                title=case_record["title"],
+                status=case_record["status"],
+                dataset=case_record["dataset"],
+                created_at=case_record["created_at"],
+                updated_at=case_record["updated_at"],
+            )
+
+            entity_records = tx.run(
+                """
+                MATCH (c:Case {case_id: $case_id})-[:INCLUDES_ENTITY]->(n)
+                RETURN c.dataset AS case_dataset,
+                       n.dataset AS item_dataset,
+                       head([label IN labels(n)
+                             WHERE label IN $entity_labels]) AS entity_type,
+                       n.entity_id AS entity_id,
+                       n.display_name AS display_name,
+                       n.attributes_json AS attributes_json,
+                       n.resolved_from AS resolved_from,
+                       n.resolution_method AS resolution_method,
+                       n.created_at AS created_at,
+                       n.updated_at AS updated_at
+                ORDER BY n.entity_id
+                """,
+                {"case_id": case_id, "entity_labels": list(_ENTITY_LABELS)},
+            ).data()
+            entities = []
+            for record in entity_records:
+                _check_dataset(
+                    case_id,
+                    "entity",
+                    record["entity_id"],
+                    record["case_dataset"],
+                    record["item_dataset"],
+                )
+                entities.append(
+                    CanonicalEntity(
+                        entity_id=record["entity_id"],
+                        entity_type=record["entity_type"],
+                        dataset=record["item_dataset"],
+                        display_name=record["display_name"],
+                        attributes=json.loads(record["attributes_json"]),
+                        resolved_from=record["resolved_from"],
+                        resolution_method=record["resolution_method"],
+                        created_at=record["created_at"],
+                        updated_at=record["updated_at"],
+                    )
+                )
+
+            relationship_records = tx.run(
+                """
+                MATCH (c:Case {case_id: $case_id})-[:INCLUDES_EDGE]->(er:EdgeRef)
+                OPTIONAL MATCH (from)-[r]->(to)
+                WHERE r.relationship_id = er.relationship_id
+                RETURN c.dataset AS case_dataset,
+                       er.dataset AS edge_ref_dataset,
+                       er.edge_ref_id AS edge_ref_id,
+                       er.relationship_id AS edge_relationship_id,
+                       er.from_entity_id AS edge_from_entity_id,
+                       er.to_entity_id AS edge_to_entity_id,
+                       er.relationship_type AS edge_relationship_type,
+                       er.created_at AS edge_created_at,
+                       r.relationship_id AS relationship_id,
+                       type(r) AS relationship_type,
+                       r.dataset AS relationship_dataset,
+                       startNode(r).entity_id AS from_entity_id,
+                       endNode(r).entity_id AS to_entity_id,
+                       r.attributes_json AS attributes_json,
+                       r.valid_from AS valid_from,
+                       r.valid_to AS valid_to,
+                       r.evidence_ids AS evidence_ids,
+                       r.created_at AS created_at,
+                       r.updated_at AS updated_at
+                ORDER BY er.edge_ref_id
+                """,
+                {"case_id": case_id},
+            ).data()
+            relationships = []
+            seen_edge_refs = set()
+            for record in relationship_records:
+                edge_ref_id = record["edge_ref_id"]
+                if edge_ref_id in seen_edge_refs:
+                    raise RuntimeError(
+                        f"EdgeRef '{edge_ref_id}' is associated with multiple "
+                        "domain relationships."
+                    )
+                seen_edge_refs.add(edge_ref_id)
+                _check_dataset(
+                    case_id,
+                    "relationship",
+                    record["edge_relationship_id"],
+                    record["case_dataset"],
+                    record["relationship_dataset"]
+                    or record["edge_ref_dataset"],
+                )
+                if record["edge_ref_dataset"] != record["case_dataset"]:
+                    _check_dataset(
+                        case_id,
+                        "EdgeRef",
+                        edge_ref_id,
+                        record["case_dataset"],
+                        record["edge_ref_dataset"],
+                    )
+                if record["relationship_id"] != record["edge_relationship_id"]:
+                    raise RuntimeError(
+                        f"EdgeRef '{edge_ref_id}' has no matching relationship."
+                    )
+
+                edge_ref = EdgeRef(
+                    edge_ref_id=edge_ref_id,
+                    relationship_id=record["edge_relationship_id"],
+                    from_entity_id=record["edge_from_entity_id"],
+                    to_entity_id=record["edge_to_entity_id"],
+                    relationship_type=record["edge_relationship_type"],
+                    created_at=record["edge_created_at"],
+                )
+                relationship = Relationship(
+                    relationship_id=record["relationship_id"],
+                    relationship_type=record["relationship_type"],
+                    from_entity_id=record["from_entity_id"],
+                    to_entity_id=record["to_entity_id"],
+                    dataset=record["relationship_dataset"],
+                    attributes=json.loads(record["attributes_json"]),
+                    valid_from=record["valid_from"],
+                    valid_to=record["valid_to"],
+                    evidence_ids=record["evidence_ids"],
+                    created_at=record["created_at"],
+                    updated_at=record["updated_at"],
+                )
+                if not relationship.evidence_ids:
+                    raise RuntimeError(
+                        f"Relationship '{relationship.relationship_id}' has no evidence."
+                    )
+                relationships.append((edge_ref, relationship))
+
+            note_records = tx.run(
+                """
+                MATCH (c:Case {case_id: $case_id})
+                MATCH (n:Note {case_id: c.case_id})
+                OPTIONAL MATCH (n)-[:ABOUT]->(target)
+                RETURN c.dataset AS case_dataset,
+                       n.note_id AS note_id,
+                       n.case_id AS case_id,
+                       n.text AS text,
+                       n.created_at AS created_at,
+                       target.dataset AS target_dataset,
+                       target.entity_id AS about_entity_id,
+                       target.edge_ref_id AS about_edge_ref_id,
+                       target.evidence_id AS about_evidence_id
+                ORDER BY n.created_at, n.note_id
+                """,
+                {"case_id": case_id},
+            ).data()
+            notes = []
+            seen_notes = set()
+            for record in note_records:
+                note_id = record["note_id"]
+                if note_id in seen_notes:
+                    raise RuntimeError(
+                        f"Note '{note_id}' is attached to multiple ABOUT targets."
+                    )
+                seen_notes.add(note_id)
+                about_id = (
+                    record["about_entity_id"]
+                    or record["about_edge_ref_id"]
+                    or record["about_evidence_id"]
+                )
+                if about_id is not None:
+                    _check_dataset(
+                        case_id,
+                        "note target",
+                        about_id,
+                        record["case_dataset"],
+                        record["target_dataset"],
+                    )
+                notes.append(
+                    Note(
+                        note_id=note_id,
+                        case_id=record["case_id"],
+                        text=record["text"],
+                        about_entity_id=record["about_entity_id"],
+                        about_edge_ref_id=record["about_edge_ref_id"],
+                        about_evidence_id=record["about_evidence_id"],
+                        created_at=record["created_at"],
+                    )
+                )
+
+            evidence_records = tx.run(
+                """
+                MATCH (c:Case {case_id: $case_id})-[:INCLUDES_EVIDENCE]->(ev:Evidence)
+                RETURN c.dataset AS case_dataset,
+                       ev.dataset AS item_dataset,
+                       ev.evidence_id AS evidence_id
+                ORDER BY ev.evidence_id
+                """,
+                {"case_id": case_id},
+            ).data()
+            evidence_ids = []
+            for record in evidence_records:
+                _check_dataset(
+                    case_id,
+                    "evidence",
+                    record["evidence_id"],
+                    record["case_dataset"],
+                    record["item_dataset"],
+                )
+                evidence_ids.append(record["evidence_id"])
+
+            return case, entities, relationships, notes, evidence_ids
+
+        return self._execute_read(read)
+
+    def _case_item_evidence(
+        self,
+        case_id: str,
+        case_dataset: str,
+        item_type: Literal["entity", "edge_ref", "evidence"],
+        item_id: str,
+    ) -> list[Evidence]:
+        try:
+            evidence = evidence_resolver.for_case_item(case_id, item_type, item_id)
+        except (ServiceUnavailable, AuthError, OSError) as exc:
+            logger.warning("Neo4j unavailable resolving case evidence: %s", exc)
+            raise GraphUnavailableError(
+                "Neo4j graph is unavailable. Try again later.",
+                details={"original_error": str(exc)},
+            ) from exc
+        if not evidence:
+            raise RuntimeError(
+                f"No evidence is resolvable for case {item_type} '{item_id}'."
+            )
+        for item in evidence:
+            _check_dataset(case_id, "evidence", item.evidence_id, case_dataset, item.dataset)
+        return evidence
+
+    def generate_summary(self, case_id: str) -> CaseSummaryResult:
+        """Generate a grounded summary using only data associated with this case."""
+        case, entities, relationships, notes, direct_evidence_ids = (
+            self._summary_snapshot(case_id)
+        )
+        entity_context = []
+        for entity in entities:
+            evidence = self._case_item_evidence(
+                case_id, case.dataset, "entity", entity.entity_id
+            )
+            entity_context.append(
+                {
+                    "entity": entity.model_dump(),
+                    "evidence": [item.model_dump() for item in evidence],
+                }
+            )
+
+        relationship_context = []
+        for edge_ref, relationship in relationships:
+            evidence = self._case_item_evidence(
+                case_id, case.dataset, "edge_ref", edge_ref.edge_ref_id
+            )
+            resolved_ids = {item.evidence_id for item in evidence}
+            if not set(relationship.evidence_ids).issubset(resolved_ids):
+                raise RuntimeError(
+                    f"Relationship '{relationship.relationship_id}' evidence "
+                    "references do not match its provenance links."
+                )
+            relationship_context.append(
+                {
+                    "edge_ref": edge_ref.model_dump(),
+                    "relationship": relationship.model_dump(),
+                    "evidence": [item.model_dump() for item in evidence],
+                }
+            )
+
+        direct_evidence = []
+        for evidence_id in direct_evidence_ids:
+            direct_evidence.extend(
+                self._case_item_evidence(
+                    case_id, case.dataset, "evidence", evidence_id
+                )
+            )
+
+        note_evidence = []
+        for note in notes:
+            if note.about_entity_id:
+                note_evidence.extend(
+                    self._case_item_evidence(
+                        case_id, case.dataset, "entity", note.about_entity_id
+                    )
+                )
+            elif note.about_edge_ref_id:
+                note_evidence.extend(
+                    self._case_item_evidence(
+                        case_id, case.dataset, "edge_ref", note.about_edge_ref_id
+                    )
+                )
+            elif note.about_evidence_id:
+                note_evidence.extend(
+                    self._case_item_evidence(
+                        case_id, case.dataset, "evidence", note.about_evidence_id
+                    )
+                )
+
+        summary_context = {
+            "case": case.model_dump(),
+            "entities": entity_context,
+            "relationships": relationship_context,
+            "notes": [note.model_dump() for note in notes],
+            "evidence": [
+                item.model_dump()
+                for item in {
+                    evidence.evidence_id: evidence
+                    for evidence in [*direct_evidence, *note_evidence]
+                }.values()
+            ],
+        }
+        prompt = (
+            "Write a concise investigative case summary using only the supplied "
+            "case context. Distinguish source evidence from investigator notes; "
+            "do not infer wrongdoing or add facts that are not in the context. "
+            f"End with this exact disclaimer: \"{_DISCLAIMER}\""
+        )
+        try:
+            result = get_llm_client().generate(
+                prompt=prompt,
+                context=summary_context,
+                options={},
+            )
+        except Exception as exc:  # noqa: BLE001
+            logger.exception(
+                "Unexpected error generating case summary for case %s: %s",
+                case_id,
+                type(exc).__name__,
+            )
+            return CaseSummaryUnavailable(message=_LLM_UNAVAILABLE_MESSAGE)
+        if isinstance(result, LLMResultUnavailable):
+            logger.info(
+                "Case summary unavailable for case %s (reason=%s)",
+                case_id,
+                result.reason,
+            )
+            return CaseSummaryUnavailable(message=_LLM_UNAVAILABLE_MESSAGE)
+        if not isinstance(result, LLMResultOk):
+            raise TypeError("LLMClient.generate returned an unsupported result type.")
+
+        summary = result.text.strip()
+        if not summary:
+            return CaseSummaryUnavailable(
+                message="The AI assistant returned no summary. "
+                "The case data remains available for manual review."
+            )
+        if _DISCLAIMER not in summary:
+            summary = f"{summary}\n\n{_DISCLAIMER}"
+        return CaseSummaryOk(summary=summary, generated_at=_iso_now())
 
 
 case_workspace = CaseWorkspace()
