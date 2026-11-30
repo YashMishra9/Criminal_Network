@@ -34,6 +34,21 @@ export interface AdapterDescriptor {
 }
 
 // ---------------------------------------------------------------------------
+// §1.1 RawRecord
+// ---------------------------------------------------------------------------
+
+export interface RawRecord {
+  record_id: string;
+  dataset: Dataset;
+  source_type: string;
+  source_adapter_id: string;
+  occurred_at: string | null;
+  ingested_at: string;
+  payload: object;
+  payload_text: string | null;
+}
+
+// ---------------------------------------------------------------------------
 // §1.3 EntityMention / RelationshipMention
 // ---------------------------------------------------------------------------
 
@@ -228,16 +243,34 @@ export interface AnalyticsResult {
   computed_at: string;
   dataset: string;
   as_of: string | null;
-  centrality: {
-    entity_id: string;
-    degree: number;
-    betweenness: number;
-    pagerank: number;
-  }[];
-  communities: {
-    entity_id: string;
-    community_id: string;
-  }[];
+  centrality: CentralityEntry[];
+  communities: CommunityEntry[];
+}
+
+export interface CentralityEntry {
+  entity_id: string;
+  degree: number;
+  betweenness: number;
+  pagerank: number;
+}
+
+export interface CommunityEntry {
+  entity_id: string;
+  community_id: string;
+}
+
+export interface AnalyticsRequest {
+  dataset: string;
+  as_of: string | null;
+  algorithms: (
+    | "degree"
+    | "betweenness"
+    | "pagerank"
+    | "community"
+    | "shortest_path"
+  )[];
+  shortest_path_from: string | null;
+  shortest_path_to: string | null;
 }
 
 // §7 ShortestPathResult
@@ -289,12 +322,14 @@ export type ErrorType =
   | "graph_unavailable"
   | "internal_error";
 
+export interface ErrorDetail {
+  type: ErrorType;
+  message: string;
+  details: object | null;
+}
+
 export interface ErrorResponse {
-  error: {
-    type: ErrorType;
-    message: string;
-    details: object | null;
-  };
+  error: ErrorDetail;
 }
 
 // ---------------------------------------------------------------------------
