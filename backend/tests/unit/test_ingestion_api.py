@@ -166,6 +166,16 @@ def test_runtime_factory_uses_configured_adapters_and_offline_extractor(monkeypa
         },
     ]
     mock_extractor = MagicMock()
+
+    def build_test_extractor(*, with_llm):
+        assert with_llm is False
+        return mock_extractor
+
+    def build_test_live_adapter(**kwargs):
+        assert kwargs["feed_url"] == "https://example.invalid/feed.xml"
+        assert kwargs["poll_interval_seconds"] == 300
+        return live
+
     monkeypatch.setattr(
         ingestion_api,
         "get_config",
@@ -173,12 +183,8 @@ def test_runtime_factory_uses_configured_adapters_and_offline_extractor(monkeypa
     )
     monkeypatch.setattr(ingestion_api, "load_adapters_config", lambda: entries)
     monkeypatch.setattr(ingestion_api, "SyntheticAdapter", lambda: synthetic)
-    monkeypatch.setattr(ingestion_api, "LivePublicAdapter", lambda **kwargs: live)
-    monkeypatch.setattr(
-        ingestion_api,
-        "build_extractor",
-        lambda with_llm: mock_extractor,
-    )
+    monkeypatch.setattr(ingestion_api, "LivePublicAdapter", build_test_live_adapter)
+    monkeypatch.setattr(ingestion_api, "build_extractor", build_test_extractor)
 
     try:
         runtime = ingestion_api._get_ingestion_runtime()
@@ -215,9 +221,13 @@ def test_default_ingestion_processes_synthetic_dataset_with_live_adapter_off(mon
         "message": None,
     }
     adapters = status_response.json()["adapters"]
+    synthetic_adapter = next(
+        adapter for adapter in adapters if adapter["dataset"] == "synthetic_demo"
+    )
     live_adapter = next(
         adapter for adapter in adapters if adapter["dataset"] == "live_public"
     )
+    assert synthetic_adapter["last_run_status"] == "ok"
     assert live_adapter["enabled"] is False
 
 
@@ -310,10 +320,21 @@ def test_default_run_hands_each_dataset_to_extraction_separately(monkeypatch):
 
 
 def test_extraction_service_failure_uses_standard_error_envelope(monkeypatch):
-    def fail_extraction(records):
+    def fail_extraction(_records):
+        assert _records
         raise RuntimeError("extractor failed")
 
     runtime, _, _, _ = _runtime(consumer=fail_extraction)
+    monkeypatch.setattr(ingestion_api, "_get_ingestion_runtime", lambda: runtime)
+
+    response = client.post("/api/v1/ingestion/run?adapter_id=synthetic_v1")
+
+    assert response.status_code == 500
+    assert response.json()["error"]["type"] == "internal_error"
+
+
+def test_synthetic_adapter_failure_uses_standard_error_envelope(monkeypatch):
+    runtime, _, _, _ = _runtime(synthetic_failure="dataset file is unavailable")
     monkeypatch.setattr(ingestion_api, "_get_ingestion_runtime", lambda: runtime)
 
     response = client.post("/api/v1/ingestion/run?adapter_id=synthetic_v1")
