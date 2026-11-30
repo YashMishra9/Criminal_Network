@@ -225,7 +225,7 @@
         { "source_file": "police_report/pr_001.json", "raw_text": "SBI-SAVE-5678" },
         { "source_file": "transactions/records.json", "raw_text": "SBI-SAVE-5678", "records": ["txn_001","txn_002","txn_003","txn_004"] }
       ],
-      "resolution_signals": ["Exact account ID match; linked to Priya Mehta via FIR_003 and PR_002"]
+      "resolution_signals": ["SBI-SAVE-5678 appears in FIR_003; TXN_001 lists Priya Mehta as the account holder"]
     },
 
     {
@@ -238,6 +238,16 @@
         { "source_file": "transactions/records.json", "raw_text": "SBI-CORP-9012", "records": ["txn_001","txn_002"] }
       ],
       "resolution_signals": ["Exact account ID match; linked to Khanna Enterprises via FIR_001 and TXN_001"]
+    },
+
+    {
+      "expected_entity_id": "ent_bankacct_intl_dubai_7788",
+      "entity_type": "BankAccount",
+      "canonical_display_name": "INTL-DUBAI-7788",
+      "raw_mentions": [
+        { "source_file": "transactions/records.json", "raw_text": "INTL-DUBAI-7788", "record_id": "txn_006", "field": "to_account" }
+      ],
+      "resolution_signals": ["Exact account ID in TXN_006; Global Trading FZE is listed as the account holder"]
     },
 
     {
@@ -271,32 +281,34 @@
         { "source_file": "transactions/records.json", "raw_text": "Global Trading FZE", "record_id": "txn_006", "field": "to_account_holder" },
         { "source_file": "social_media/records.json", "raw_text": "Global Trading FZE",  "record_id": "pr_report_001" }
       ],
-      "resolution_signals": ["Exact name match; linked to Khanna Enterprises via social media MoU announcement and TXN_006"]
+      "resolution_signals": ["Exact name match across txn_006 and pr_report_001; the company association is supported by the pr_report_001 MoU announcement"]
     }
   ],
 
   "expected_relationships": [
-    { "from": "ent_person_rahul_sharma",     "type": "CALLED",          "to": "ent_person_devendra_khanna",  "evidence": ["cdr_001","cdr_002","cdr_006","cdr_007","cdr_010"],  "note": "High-frequency calls Jan-Mar 2024" },
-    { "from": "ent_person_rahul_sharma",     "type": "CALLED",          "to": "ent_person_priya_mehta",      "evidence": ["cdr_003"],                                          "note": "Jan 2024 call" },
-    { "from": "ent_person_rahul_sharma",     "type": "CALLED",          "to": "ent_person_rajan_patel",      "evidence": ["cdr_004","cdr_008"],                                "note": "Coordination calls" },
-    { "from": "ent_person_priya_mehta",      "type": "CALLED",          "to": "ent_person_devendra_khanna",  "evidence": ["cdr_005"],                                          "note": "Jan 2024 call" },
-    { "from": "ent_person_priya_mehta",      "type": "CALLED",          "to": "ent_person_rajan_patel",      "evidence": ["cdr_009"],                                          "note": "Feb 2024 call" },
-    { "from": "ent_person_rahul_sharma",     "type": "OWNS",            "to": "ent_vehicle_mh01ab1234",      "evidence": ["veh_001","fir_001"],                                "note": "Registered owner" },
-    { "from": "ent_person_rajan_patel",      "type": "OWNS",            "to": "ent_vehicle_dl05cd5678",      "evidence": ["veh_002","fir_002"],                                "note": "Registered owner (alias R. Patel)" },
-    { "from": "ent_person_rahul_sharma",     "type": "OWNS",            "to": "ent_bankacct_hdfc_priv_1234", "evidence": ["pr_001","txn_004"],                                 "note": "Account linked via police report and transactions" },
-    { "from": "ent_person_priya_mehta",      "type": "OWNS",            "to": "ent_bankacct_sbi_save_5678",  "evidence": ["fir_003","txn_001"],                                "note": "Account linked via FIR" },
+    { "from": "ent_phone_9876543210",         "type": "CALLED",          "to": "ent_phone_9988776655",        "evidence": ["cdr_001","cdr_006","cdr_007","cdr_010"],           "note": "Calls from 9876543210 to 9988776655" },
+    { "from": "ent_phone_9988776655",         "type": "CALLED",          "to": "ent_phone_9876543210",        "evidence": ["cdr_002"],                                         "note": "Call from 9988776655 to 9876543210" },
+    { "from": "ent_phone_9876543210",         "type": "CALLED",          "to": "ent_phone_8765432109",        "evidence": ["cdr_003"],                                         "note": "Call from 9876543210 to 8765432109" },
+    { "from": "ent_phone_9876543210",         "type": "CALLED",          "to": "ent_phone_9123456789",        "evidence": ["cdr_004"],                                         "note": "Call from 9876543210 to 9123456789" },
+    { "from": "ent_phone_9123456789",         "type": "CALLED",          "to": "ent_phone_9876543210",        "evidence": ["cdr_008"],                                         "note": "Call from 9123456789 to 9876543210" },
+    { "from": "ent_phone_8765432109",         "type": "CALLED",          "to": "ent_phone_9988776655",        "evidence": ["cdr_005"],                                         "note": "Call from 8765432109 to 9988776655" },
+    { "from": "ent_phone_8765432109",         "type": "CALLED",          "to": "ent_phone_9123456789",        "evidence": ["cdr_009"],                                         "note": "Call from 8765432109 to 9123456789" },
+    { "from": "ent_person_rahul_sharma",     "type": "OWNS",            "to": "ent_vehicle_mh01ab1234",      "evidence": ["veh_001"],                                        "note": "Registered owner; FIR_001 reports only a sighting" },
+    { "from": "ent_person_rajan_patel",      "type": "OWNS",            "to": "ent_vehicle_dl05cd5678",      "evidence": ["veh_002"],                                        "note": "Registered owner (alias R. Patel)" },
+    { "from": "ent_person_rajan_patel",      "type": "USED",            "to": "ent_vehicle_dl05cd5678",      "evidence": ["fir_002"],                                        "note": "FIR reports Rajan Patel was driving this vehicle" },
+    { "from": "ent_person_rahul_sharma",     "type": "OWNS",            "to": "ent_bankacct_hdfc_priv_1234", "evidence": ["pr_001","txn_004"],                                 "note": "TXN_004 names Rahul as account holder; PR_001 says the account is believed to belong to him" },
+    { "from": "ent_person_priya_mehta",      "type": "OWNS",            "to": "ent_bankacct_sbi_save_5678",  "evidence": ["txn_001"],                                         "note": "TXN_001 names Priya as account holder; FIR_003 reports an account-opening allegation" },
     { "from": "ent_person_devendra_khanna",  "type": "WORKS_FOR",       "to": "ent_org_khanna_enterprises",  "evidence": ["fir_003","pr_001","sm_003"],                        "note": "Director / Managing Director" },
-    { "from": "ent_org_khanna_enterprises",  "type": "OWNS",            "to": "ent_bankacct_sbi_corp_9012",  "evidence": ["fir_001","txn_001"],                                "note": "Corporate account" },
-    { "from": "ent_org_khanna_enterprises",  "type": "TRANSFERRED",     "to": "ent_bankacct_sbi_save_5678",  "evidence": ["txn_001","txn_002"],                                "note": "INR 11.2L in two transfers Jan 2024" },
-    { "from": "ent_person_priya_mehta",      "type": "TRANSFERRED",     "to": "ent_bankacct_hdfc_priv_1234", "evidence": ["txn_003","txn_004"],                                "note": "INR 6.5L to Rahul Sharma Jan–Feb 2024" },
-    { "from": "ent_person_rajan_patel",      "type": "TRANSFERRED",     "to": "ent_bankacct_hdfc_priv_1234", "evidence": ["txn_005"],                                          "note": "Cash deposit INR 5.5L Feb 2024" },
-    { "from": "ent_person_rahul_sharma",     "type": "TRANSFERRED",     "to": "ent_org_global_trading_fze",  "evidence": ["txn_006"],                                          "note": "Wire transfer INR 9L Mar 2024" },
-    { "from": "ent_person_rahul_sharma",     "type": "MET",             "to": "ent_person_devendra_khanna",  "evidence": ["surv_001","surv_003"],                              "note": "Physical meetings Hotel Sunrise Jan 2024 and Nariman Point Mar 2024" },
+    { "from": "ent_bankacct_sbi_corp_9012",  "type": "PART_OF",         "to": "ent_org_khanna_enterprises",  "evidence": ["fir_001","txn_001"],                                "note": "Company is identified as the SBI-CORP-9012 account holder" },
+    { "from": "ent_bankacct_sbi_corp_9012",  "type": "TRANSFERRED",     "to": "ent_bankacct_sbi_save_5678",  "evidence": ["txn_001","txn_002"],                                "note": "INR 11.2L transferred between the two accounts in Jan 2024" },
+    { "from": "ent_bankacct_sbi_save_5678",  "type": "TRANSFERRED",     "to": "ent_bankacct_hdfc_priv_1234", "evidence": ["txn_003","txn_004"],                                "note": "Transfers totaling INR 6.5L between the two accounts Jan-Feb 2024" },
+    { "from": "ent_bankacct_hdfc_priv_1234", "type": "TRANSFERRED",     "to": "ent_bankacct_intl_dubai_7788","evidence": ["txn_006"],                                         "note": "Wire transfer of INR 9L between the two accounts in Mar 2024" },
+    { "from": "ent_person_rahul_sharma",     "type": "MET",             "to": "ent_person_devendra_khanna",  "evidence": ["surv_001"],                                        "note": "surv_001 explicitly reports a meeting; surv_003 has conflicting narrative fields and is not counted pending review" },
     { "from": "ent_person_priya_mehta",      "type": "MET",             "to": "ent_person_rajan_patel",      "evidence": ["surv_002"],                                          "note": "Hotel Blue Star Bandra Feb 2024; envelope handover" },
     { "from": "ent_person_rahul_sharma",     "type": "VISITED",         "to": "ent_location_hotel_sunrise",  "evidence": ["surv_001","pr_001"],                                "note": "Jan 2024 meeting" },
     { "from": "ent_person_devendra_khanna",  "type": "VISITED",         "to": "ent_location_hotel_sunrise",  "evidence": ["surv_001"],                                          "note": "Jan 2024 meeting" },
     { "from": "ent_person_priya_mehta",      "type": "VISITED",         "to": "ent_location_hotel_blue_star","evidence": ["surv_002","sm_002"],                                "note": "Feb 2024; corroborated by social media post" },
-    { "from": "ent_org_khanna_enterprises",  "type": "ASSOCIATED_WITH", "to": "ent_org_global_trading_fze",  "evidence": ["pr_report_001","txn_006"],                          "note": "MoU announced Jan 2024; TXN_006 wire transfer Mar 2024" }
+    { "from": "ent_org_khanna_enterprises",  "type": "ASSOCIATED_WITH", "to": "ent_org_global_trading_fze",  "evidence": ["pr_report_001"],                                   "note": "MoU announced Jan 2024" }
   ],
 
   "intentional_messiness_summary": [

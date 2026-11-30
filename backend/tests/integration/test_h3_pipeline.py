@@ -198,7 +198,7 @@ def _group_entity_ids(expected_groups: Dict[str, set], membership: Dict[str, set
 # Offline B4→B7 validation — no Neo4j required
 # ===========================================================================
 
-def test_offline_pipeline_resolves_all_answer_key_mentions_into_17_groups():
+def test_offline_pipeline_resolves_all_answer_key_mentions_into_18_groups():
     """Run B4→B7 and validate every H1 answer-key mention and canonical group."""
     (
         _,
@@ -229,8 +229,9 @@ def test_offline_pipeline_resolves_all_answer_key_mentions_into_17_groups():
         group_entity_ids[expected_entity_id] = ids
 
     assert len(records) == 31
-    assert expected_count == 95
-    assert len(expected_groups) == 17
+    assert expected_count == 96
+    assert len(expected_groups) == 18
+    assert len(answer_key["expected_relationships"]) == 23
     assert not missing, f"Missing extracted answer-key mentions: {missing}"
     assert not unresolved, f"Unresolved answer-key mention IDs: {unresolved}"
     split_groups = {
@@ -339,7 +340,7 @@ def test_relationships_have_non_empty_evidence_ids_property():
 # ===========================================================================
 
 @requires_neo4j
-def test_all_95_answer_key_mentions_persist_in_17_canonical_groups():
+def test_all_96_answer_key_mentions_persist_in_18_canonical_groups():
     """Every H1 answer-key mention must map to exactly one persisted entity."""
     _, _, entities_by_record, _, _, _ = _offline_pipeline()
     answer_key = _load_answer_key()
@@ -360,8 +361,8 @@ def test_all_95_answer_key_mentions_persist_in_17_canonical_groups():
         if len(entity_ids) != 1
     }
 
-    assert expected_count == 95
-    assert len(expected_groups) == 17
+    assert expected_count == 96
+    assert len(expected_groups) == 18
     assert not missing, f"Missing extracted answer-key mentions: {missing}"
     assert not missing_from_graph, (
         f"Answer-key mention IDs absent from graph: {missing_from_graph}"

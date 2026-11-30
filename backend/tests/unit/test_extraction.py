@@ -812,6 +812,35 @@ def test_h1_cdr_relationship_uses_only_source_phone_entities():
     _assert_rel_mention_ids_exist([called[3]], entities)
 
 
+@pytest.mark.parametrize(
+    ("record_id", "caller", "callee"),
+    [
+        ("cdr_001", "9876543210", "9988776655"),
+        ("cdr_002", "9988776655", "9876543210"),
+        ("cdr_003", "9876543210", "8765432109"),
+        ("cdr_004", "9876543210", "9123456789"),
+        ("cdr_005", "8765432109", "9988776655"),
+        ("cdr_006", "9876543210", "9988776655"),
+        ("cdr_007", "9876543210", "9988776655"),
+        ("cdr_008", "9123456789", "9876543210"),
+        ("cdr_009", "8765432109", "9123456789"),
+        ("cdr_010", "9876543210", "9988776655"),
+    ],
+)
+def test_h1_cdr_answer_key_preserves_phone_endpoints_and_call_direction(
+    record_id, caller, callee
+):
+    record, entities, relationships = _h1_relationships(record_id)
+    called = next(item for item in relationships if item[0] == "CALLED")
+
+    assert called[1].entity_type == "Phone"
+    assert called[1].raw_text == caller
+    assert called[2].entity_type == "Phone"
+    assert called[2].raw_text == callee
+    _assert_rel_provenance([called[3]], record)
+    _assert_rel_mention_ids_exist([called[3]], entities)
+
+
 def test_h1_transaction_emits_person_account_ownership_only_for_person_holders():
     record, entities, relationships = _h1_relationships("txn_001")
     owns = [item for item in relationships if item[0] == "OWNS"]
@@ -858,11 +887,6 @@ def test_h1_work_relationship_uses_person_specific_role(record_id, person_name):
             {"Priya M.", "Rajan Patel"},
             "Hotel Blue Star, Hill Road, Bandra West, Mumbai",
         ),
-        (
-            "surv_003",
-            {"Rahul Sharma", "Devendra Khanna"},
-            "Express Towers, Nariman Point, Mumbai",
-        ),
     ],
 )
 def test_h1_surveillance_emits_explicit_meeting_and_visits(
@@ -886,22 +910,46 @@ def test_h1_surveillance_emits_explicit_meeting_and_visits(
     )
 
 
-def test_h1_police_report_emits_only_explicit_owner_and_meeting_visits():
+def test_surv003_meeting_signal_conflicts_between_structured_notes_and_text():
+    record = _load_h1_record("surv_003")
+    structured_notes = record.payload["notes"].casefold()
+    flattened_text = record.payload_text.casefold()
+
+    assert "both left separately" in structured_notes
+    assert "met devendra khanna" in flattened_text
+    _, _, relationships = _h1_relationships("surv_003")
+    assert any(item[0] == "MET" for item in relationships)
+
+
+def test_h1_police_report_qualifies_account_belief_and_meeting_visits():
     _, _, relationships = _h1_relationships("pr_001")
     rows = {
         (
             relation_type,
             person.raw_text,
             other.raw_text,
-        )
-        for relation_type, person, other, _ in relationships
+        ): relationship
+        for relation_type, person, other, relationship in relationships
     }
 
     assert ("VISITED", "R. Sharma", "Hotel Sunrise, Andheri") in rows
     assert ("VISITED", "D. Khanna", "Hotel Sunrise, Andheri") in rows
     assert ("MET", "R. Sharma", "D. Khanna") in rows
-    assert ("OWNS", "R. Sharma", "HDFC-PRIV-1234") in rows
+    owns = rows[("OWNS", "R. Sharma", "HDFC-PRIV-1234")]
+    assert owns.attributes["qualification"] == "reported_belief"
     assert ("OWNS", "R. Sharma", "SBI-SAVE-5678") not in rows
+
+
+def test_h1_fir_account_opening_is_qualified_not_asserted_as_confirmed_ownership():
+    _, _, relationships = _h1_relationships("fir_003")
+    owns = next(
+        item[3]
+        for item in relationships
+        if item[0] == "OWNS"
+        and item[1].raw_text == "Priya Mehta"
+        and item[2].raw_text == "SBI-SAVE-5678"
+    )
+    assert owns.attributes["qualification"] == "reported_account_opening"
 
 
 def test_h1_fir_driver_is_used_not_misclassified_as_vehicle_owner():
@@ -916,6 +964,29 @@ def test_h1_fir_driver_is_used_not_misclassified_as_vehicle_owner():
         relation_type == "OWNS"
         for relation_type, _, _, _ in relationships
     )
+
+
+def test_h1_fir_vehicle_sighting_does_not_establish_ownership():
+    _, _, relationships = _h1_relationships("fir_001")
+    assert not any(
+        relation_type == "OWNS"
+        and vehicle.raw_text == "MH-01-AB-1234"
+        for relation_type, _, vehicle, _ in relationships
+    )
+
+
+def test_h1_txn006_transfer_uses_both_bank_account_endpoints():
+    record, entities, relationships = _h1_relationships("txn_006")
+    transferred = next(
+        item for item in relationships if item[0] == "TRANSFERRED"
+    )
+
+    assert transferred[1].entity_type == "BankAccount"
+    assert transferred[1].raw_text == "HDFC-PRIV-1234"
+    assert transferred[2].entity_type == "BankAccount"
+    assert transferred[2].raw_text == "INTL-DUBAI-7788"
+    _assert_rel_provenance([transferred[3]], record)
+    _assert_rel_mention_ids_exist([transferred[3]], entities)
 
 
 def test_h1_social_media_extracts_checkin_and_mou_association():

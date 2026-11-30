@@ -161,6 +161,15 @@ The machine-readable file `answer_key.json` contains:
 
 **B7 validation:** B7's resolution output should produce exactly the canonical entity groupings listed in `answer_key.json`. The answer key is the ground truth for H3.
 
+### Answer-key evidence and contract notes
+
+- The answer key lists 18 canonical groups and 23 grouped relationship expectations. CDR relationships use caller and callee phone entities and preserve each call's direction; a phone number is not treated as proof of the caller's identity.
+- Vehicle registry records support `OWNS`. FIR_001's vehicle sighting does not establish ownership, while FIR_002 supports `USED` because it reports Rajan Patel driving the vehicle.
+- Account-holder transaction fields support person/account `OWNS` expectations. The FIR_003 account-opening allegation and PR_001's "believed to belong" statement are not presented as confirmed ownership evidence.
+- Transaction expectations use the source and destination BankAccount endpoints. TXN_005 is a cash deposit with no source BankAccount, so it remains in the source dataset but has no `TRANSFERRED` expectation under DOC3.
+- INTL-DUBAI-7788 is listed as the destination BankAccount in TXN_006. The transaction supports the account-to-account transfer; it is not evidence for the separate company-to-company association.
+- The Rahul Sharma–Devendra Khanna `MET` expectation uses SURV-2024-001 (`surv_001`) only. `surv_003` is intentionally unchanged: its `payload_text` says they met, while its structured notes only report that Rahul entered the office and both left separately. Whether `surv_003` supports `MET` remains unresolved and requires a project-owner decision.
+
 ---
 
 ## File Format for B2
