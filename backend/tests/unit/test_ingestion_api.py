@@ -62,12 +62,16 @@ class _StubAdapter(SourceAdapter):
         return PollResult(self.records, cursor or "cursor")
 
 
-def _record(record_id: str = "synthetic-1") -> RawRecord:
+def _record(
+    record_id: str = "synthetic-1",
+    dataset: str = "synthetic_demo",
+    adapter_id: str = "synthetic_v1",
+) -> RawRecord:
     return RawRecord(
         record_id=record_id,
-        dataset="synthetic_demo",
+        dataset=dataset,
         source_type="FIR",
-        source_adapter_id="synthetic_v1",
+        source_adapter_id=adapter_id,
         ingested_at="2025-01-01T00:00:00Z",
         payload={"text": "record"},
     )
@@ -98,6 +102,7 @@ def _runtime(
         "live_public",
         "poll",
         True,
+        [_record("live-1", "live_public", "rss_public_v1")],
         failure=live_failure,
     )
     received = []
@@ -287,6 +292,21 @@ def test_post_run_reports_live_adapter_poll_failure(monkeypatch):
         "records_ingested": 0,
         "message": "feed unavailable",
     }
+
+
+def test_default_run_hands_each_dataset_to_extraction_separately(monkeypatch):
+    batches = []
+    runtime, _, _, _ = _runtime(
+        live_enabled=True,
+        consumer=lambda records: batches.append([record.dataset for record in records]),
+    )
+    monkeypatch.setattr(ingestion_api, "_get_ingestion_runtime", lambda: runtime)
+
+    response = client.post("/api/v1/ingestion/run")
+
+    assert response.status_code == 200
+    assert response.json()["records_ingested"] == 2
+    assert batches == [["synthetic_demo"], ["live_public"]]
 
 
 def test_extraction_service_failure_uses_standard_error_envelope(monkeypatch):
