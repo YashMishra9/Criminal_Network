@@ -1,89 +1,96 @@
-"""Case Workspace API Router.
+"""G3 — Case Workspace API endpoints (DOC3 §12.9).
 
-Implements route stubs for DOC3 §12.9:
-- POST /cases
-- GET /cases/{case_id}
-- POST /cases/{case_id}/entities
-- POST /cases/{case_id}/relationships
-- POST /cases/{case_id}/notes
-- GET /cases/{case_id}/summary
+- POST /cases                              body {title, dataset} -> Case
+- GET  /cases/{case_id}                    -> {case, entities, edge_refs, evidence, notes}
+- POST /cases/{case_id}/entities           body {entity_id} -> 204
+- POST /cases/{case_id}/relationships      body {relationship_id} -> EdgeRef
+- POST /cases/{case_id}/notes              body {text, about?} -> Note
+- GET  /cases/{case_id}/summary            -> CaseSummaryResult
 
-TODO: Real implementation belongs to Task G3 (Case Workspace API Endpoints).
+Errors raised by the Case Workspace (G1/G2) are the typed DOC3 §13 exceptions, so
+they surface through A6's `ErrorResponse` envelope unchanged — this router never
+invents its own error shape.
 """
 
-from typing import Any, Dict
-from fastapi import APIRouter, HTTPException, status
+from typing import Any, Dict, Optional
+
+from fastapi import APIRouter, Response, status
+
+from app.cases.workspace import CaseWorkspace, case_workspace
+from app.contracts.case import Case, CaseDetail, CaseSummaryResult, EdgeRef, Note
+from app.contracts.errors import ValidationError
+from app.graph.connection import graph_guard
 
 router = APIRouter(prefix="/cases", tags=["cases"])
 
 
-@router.post("")
-async def create_case(case_data: Dict[str, Any] = None):
-    """Create a new investigation case (DOC3 §12.9).
-
-    TODO(Task G3): Implement case creation with dataset scoping via CaseWorkspace.
-    """
-    raise HTTPException(
-        status_code=status.HTTP_501_NOT_IMPLEMENTED,
-        detail="Endpoint stub: POST /cases to be implemented in Task G3",
-    )
+def _workspace() -> CaseWorkspace:
+    return case_workspace
 
 
-@router.get("/{case_id}")
-async def get_case(case_id: str):
-    """Get case details with associated entities, relationships, evidence, and notes (DOC3 §12.9).
-
-    TODO(Task G3): Implement case retrieval via CaseWorkspace.
-    """
-    raise HTTPException(
-        status_code=status.HTTP_501_NOT_IMPLEMENTED,
-        detail=f"Endpoint stub: GET /cases/{case_id} to be implemented in Task G3",
-    )
+def _body(payload: Optional[Dict[str, Any]]) -> Dict[str, Any]:
+    if not isinstance(payload, dict):
+        raise ValidationError("request body must be a JSON object")
+    return payload
 
 
-@router.post("/{case_id}/entities")
-async def add_entity_to_case(case_id: str, entity_data: Dict[str, Any] = None):
-    """Associate an entity with a case (DOC3 §12.9).
-
-    TODO(Task G3): Implement entity association with dataset isolation check.
-    """
-    raise HTTPException(
-        status_code=status.HTTP_501_NOT_IMPLEMENTED,
-        detail=f"Endpoint stub: POST /cases/{case_id}/entities to be implemented in Task G3",
-    )
+def _required(body: Dict[str, Any], field: str) -> str:
+    value = body.get(field)
+    if not isinstance(value, str) or not value.strip():
+        raise ValidationError(f"'{field}' is required and must be a non-empty string")
+    return value.strip()
 
 
-@router.post("/{case_id}/relationships")
-async def add_relationship_to_case(case_id: str, relationship_data: Dict[str, Any] = None):
-    """Associate a relationship (via its existing EdgeRef) with a case (DOC3 §12.9).
-
-    TODO(Task G3): Implement relationship association reusing existing EdgeRef (DOC3 §6.5, Invariant 12).
-    """
-    raise HTTPException(
-        status_code=status.HTTP_501_NOT_IMPLEMENTED,
-        detail=f"Endpoint stub: POST /cases/{case_id}/relationships to be implemented in Task G3",
-    )
+@router.post("", response_model=Case)
+def create_case(payload: Optional[Dict[str, Any]] = None) -> Case:
+    """Create a new investigation case (DOC3 §12.9)."""
+    body = _body(payload)
+    title = _required(body, "title")
+    dataset = _required(body, "dataset")
+    with graph_guard():
+        return _workspace().create_case(title=title, dataset=dataset)
 
 
-@router.post("/{case_id}/notes")
-async def add_note_to_case(case_id: str, note_data: Dict[str, Any] = None):
-    """Add a note to a case, optionally scoped via 'about' (DOC3 §12.9).
-
-    TODO(Task G3): Implement note creation with optional 'about' target validation.
-    """
-    raise HTTPException(
-        status_code=status.HTTP_501_NOT_IMPLEMENTED,
-        detail=f"Endpoint stub: POST /cases/{case_id}/notes to be implemented in Task G3",
-    )
+@router.get("/{case_id}", response_model=CaseDetail)
+def get_case(case_id: str) -> CaseDetail:
+    """Get a case with its associated entities, relationships, evidence and notes."""
+    with graph_guard():
+        return _workspace().case_detail(case_id)
 
 
-@router.get("/{case_id}/summary")
-async def get_case_summary(case_id: str):
-    """Generate or retrieve investigation summary for a case (DOC3 §12.9).
+@router.post("/{case_id}/entities", status_code=status.HTTP_204_NO_CONTENT)
+def add_entity(case_id: str, payload: Optional[Dict[str, Any]] = None) -> Response:
+    """Associate an entity with a case (DOC3 §12.9, Contract Invariant 11)."""
+    body = _body(payload)
+    with graph_guard():
+        _workspace().add_entity(case_id=case_id, entity_id=_required(body, "entity_id"))
+    return Response(status_code=status.HTTP_204_NO_CONTENT)
 
-    TODO(Task G3): Implement LLM-driven summary generation with degradation handling (DOC3 §11, DOC2 §12A).
-    """
-    raise HTTPException(
-        status_code=status.HTTP_501_NOT_IMPLEMENTED,
-        detail=f"Endpoint stub: GET /cases/{case_id}/summary to be implemented in Task G3",
-    )
+
+@router.post("/{case_id}/relationships", response_model=EdgeRef)
+def add_relationship(case_id: str, payload: Optional[Dict[str, Any]] = None) -> EdgeRef:
+    """Associate a relationship via its existing EdgeRef (DOC3 §12.9, Invariant 12)."""
+    body = _body(payload)
+    with graph_guard():
+        return _workspace().add_relationship(
+            case_id=case_id, relationship_id=_required(body, "relationship_id")
+        )
+
+
+@router.post("/{case_id}/notes", response_model=Note)
+def add_note(case_id: str, payload: Optional[Dict[str, Any]] = None) -> Note:
+    """Add a note to a case, optionally scoped via 'about' (DOC3 §12.9)."""
+    body = _body(payload)
+    text = _required(body, "text")
+    about = body.get("about")
+    if about is not None and not isinstance(about, dict):
+        raise ValidationError("'about' must be an object with 'type' and 'id'")
+    with graph_guard():
+        return _workspace().add_note(case_id=case_id, text=text, about=about)
+
+
+@router.get("/{case_id}/summary", response_model=CaseSummaryResult)
+def get_case_summary(case_id: str) -> CaseSummaryResult:
+    """Generate the investigation summary for a case (DOC3 §12.9, DOC2 §12A)."""
+    with graph_guard():
+        return _workspace().generate_summary(case_id)

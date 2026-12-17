@@ -11,8 +11,20 @@ from app.contracts.relationship import Relationship
 from app.contracts.evidence import Evidence
 from app.contracts.resolution import ResolutionDecision
 from app.contracts.finding import Finding
-from app.contracts.case import Case, EdgeRef, Note
-from app.contracts.analytics import AnalyticsResult, ShortestPathResult
+from app.contracts.case import (
+    Case,
+    CaseDetail,
+    CaseSummaryOk,
+    CaseSummaryResult,
+    CaseSummaryUnavailable,
+    EdgeRef,
+    Note,
+)
+from app.contracts.analytics import (
+    AnalyticsRequest,
+    AnalyticsResult,
+    ShortestPathResult,
+)
 from app.contracts.errors import (
     ErrorDetail,
     ErrorResponse,
@@ -38,6 +50,11 @@ __all__ = [
     "Case",
     "Note",
     "EdgeRef",
+    "CaseDetail",
+    "CaseSummaryOk",
+    "CaseSummaryResult",
+    "CaseSummaryUnavailable",
+    "AnalyticsRequest",
     "AnalyticsResult",
     "ShortestPathResult",
     "ErrorDetail",

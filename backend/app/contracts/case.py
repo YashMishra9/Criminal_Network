@@ -1,8 +1,11 @@
-"""DOC3 §1.9–§1.11 — Case, Note, EdgeRef (Case Workspace types)."""
+"""DOC3 §1.9–§1.11 and §11 — Case, Note, EdgeRef, CaseDetail, CaseSummaryResult."""
 
-from typing import Literal, Optional
+from typing import List, Literal, Optional, Union
 
 from pydantic import BaseModel, model_validator
+
+from app.contracts.entity import CanonicalEntity
+from app.contracts.evidence import Evidence
 
 
 class Case(BaseModel):
@@ -95,3 +98,31 @@ class EdgeRef(BaseModel):
 
     created_at: str
     """ISO-8601."""
+
+
+class CaseDetail(BaseModel):
+    """Response body of `GET /cases/{case_id}` (DOC3 §12.9)."""
+
+    case: Case
+    entities: List[CanonicalEntity]
+    edge_refs: List[EdgeRef]
+    evidence: List[Evidence]
+    notes: List[Note]
+
+
+class CaseSummaryOk(BaseModel):
+    """Successful summary generation (DOC3 §11 `CaseSummaryResult`)."""
+
+    status: Literal["ok"] = "ok"
+    summary: str
+    generated_at: str
+
+
+class CaseSummaryUnavailable(BaseModel):
+    """LLM unavailable during summary generation (DOC3 §11, DOC2 §12A)."""
+
+    status: Literal["llm_unavailable"] = "llm_unavailable"
+    message: str
+
+
+CaseSummaryResult = Union[CaseSummaryOk, CaseSummaryUnavailable]
