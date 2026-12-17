@@ -15,6 +15,7 @@ from neo4j import GraphDatabase, Session
 from neo4j.exceptions import AuthError, ServiceUnavailable
 
 from app.config import get_config
+from app.contracts.errors import GraphUnavailableError
 
 logger = logging.getLogger(__name__)
 
@@ -71,6 +72,26 @@ def health_check() -> bool:
     except (ServiceUnavailable, AuthError, Exception) as exc:
         logger.warning("Neo4j health check failed: %s", exc)
         return False
+
+
+@contextmanager
+def graph_guard() -> Generator[None, None, None]:
+    """Translate Neo4j driver failures into the typed DOC3 §13 error.
+
+    Wrap any API-layer call that may reach Neo4j so an unreachable database
+    surfaces as `graph_unavailable` (HTTP 503) instead of an unclassified 500:
+
+        with graph_guard():
+            return case_workspace.case_detail(case_id)
+    """
+    try:
+        yield
+    except (ServiceUnavailable, AuthError, OSError) as exc:
+        logger.warning("Neo4j unavailable: %s", exc)
+        raise GraphUnavailableError(
+            "Neo4j graph is unavailable. Try again later.",
+            details={"original_error": str(exc)},
+        ) from exc
 
 
 def close_driver() -> None:

@@ -514,3 +514,22 @@ def test_evidence_resolver_for_finding_query_direct_supports():
     assert "SUPPORTS" in cypher
     # Must NOT go through EdgeRef for findings (DOC3 §1.8)
     assert "EdgeRef" not in cypher
+
+
+def test_write_relationship_restricts_endpoints_to_entity_labels():
+    """Regression: ResolutionDecision nodes also carry entity_id (DOC3 §1.7).
+
+    Matching them as relationship endpoints created duplicate edges carrying the
+    same relationship_id (breaking Invariants 9 and 12) and inflated the graph by
+    three orders of magnitude on the synthetic dataset.
+    """
+    with patch("app.graph.write_layer.get_session") as mock_get_session:
+        mock_session = MagicMock()
+        mock_get_session.return_value.__enter__.return_value = mock_session
+        mock_session.run.return_value.single.return_value = {"actual_edge_ref_id": "er-1"}
+
+        write_relationship(_make_relationship(), evidence_list=[_make_evidence()])
+
+    cypher = mock_session.run.call_args_list[0][0][0]
+    assert "from_n:Person" in cypher and "to_n:Person" in cypher
+    assert "from_n:ResolutionDecision" not in cypher

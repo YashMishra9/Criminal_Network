@@ -461,9 +461,13 @@ def test_no_live_public_data_in_graph():
 @requires_neo4j
 def test_all_entity_nodes_carry_dataset_property():
     """Every CanonicalEntity node must carry a dataset property (DOC3 §6.7)."""
+    # Scope to CanonicalEntity labels: ResolutionDecision nodes also carry
+    # entity_id (DOC3 §1.7) and are not CanonicalEntity nodes.
     cypher = """
     MATCH (n)
-    WHERE n.entity_id IS NOT NULL AND n.dataset IS NULL
+    WHERE (n:Person OR n:Phone OR n:Vehicle OR n:Location OR n:Organization
+           OR n:BankAccount OR n:Transaction OR n:Event)
+      AND n.dataset IS NULL
     RETURN count(n) AS missing_dataset
     """
     rows = _run_query(cypher)

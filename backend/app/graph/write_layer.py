@@ -39,6 +39,7 @@ from app.contracts.evidence import Evidence
 from app.contracts.relationship import Relationship
 from app.contracts.resolution import ResolutionDecision
 from app.graph.connection import get_session
+from app.graph.schema import entity_label_filter
 
 logger = logging.getLogger(__name__)
 
@@ -84,6 +85,7 @@ def write_entity(entity: CanonicalEntity) -> None:
     MERGE (n:{label} {{entity_id: $entity_id}})
     ON CREATE SET
         n.dataset         = $dataset,
+        n.entity_type     = $entity_type,
         n.display_name    = $display_name,
         n.resolved_from   = $resolved_from,
         n.resolution_method = $resolution_method,
@@ -91,6 +93,7 @@ def write_entity(entity: CanonicalEntity) -> None:
         n.created_at      = $created_at,
         n.updated_at      = $updated_at
     ON MATCH SET
+        n.entity_type     = $entity_type,
         n.display_name    = $display_name,
         n.resolved_from   = $resolved_from,
         n.resolution_method = $resolution_method,
@@ -100,6 +103,7 @@ def write_entity(entity: CanonicalEntity) -> None:
     params = {
         "entity_id": entity.entity_id,
         "dataset": entity.dataset,
+        "entity_type": label,
         "display_name": entity.display_name,
         "resolved_from": entity.resolved_from,
         "resolution_method": entity.resolution_method,
@@ -155,6 +159,8 @@ def write_relationship(
     now = _iso_now()
     edge_ref_id = _new_uuid()
     rel_type = relationship.relationship_type
+    from_filter = entity_label_filter("from_n")
+    to_filter = entity_label_filter("to_n")
 
     # Build the EdgeRef data object (returned to caller)
     edge_ref = EdgeRef(
@@ -175,9 +181,11 @@ def write_relationship(
 
     # Single transaction: relationship + EdgeRef + SUPPORTS edges
     cypher = f"""
-    // 1. Find the two endpoint entity nodes (any CanonicalEntity label)
-    MATCH (from_n {{entity_id: $from_entity_id}})
-    MATCH (to_n {{entity_id: $to_entity_id}})
+    // 1. Find the two endpoint entity nodes. Restricted to CanonicalEntity labels:
+    //    ResolutionDecision nodes also carry entity_id (DOC3 §1.7), and matching
+    //    them would create duplicate edges carrying the same relationship_id.
+    MATCH (from_n) WHERE from_n.entity_id = $from_entity_id AND {from_filter}
+    MATCH (to_n) WHERE to_n.entity_id = $to_entity_id AND {to_filter}
 
     // 2. MERGE the domain relationship — idempotent on relationship_id
     MERGE (from_n)-[r:{rel_type} {{relationship_id: $relationship_id}}]->(to_n)
@@ -380,9 +388,9 @@ def write_resolution_decision(decision: ResolutionDecision) -> None:
         "decided_at": decision.decided_at,
     }
 
-    cypher_resolved_from = """
-    MATCH (entity {entity_id: $entity_id})
-    MATCH (rd:ResolutionDecision {decision_id: $decision_id})
+    cypher_resolved_from = f"""
+    MATCH (entity) WHERE entity.entity_id = $entity_id AND {entity_label_filter("entity")}
+    MATCH (rd:ResolutionDecision {{decision_id: $decision_id}})
     MERGE (entity)-[:RESOLVED_FROM]->(rd)
     """
 
@@ -433,7 +441,10 @@ def _derive_dataset(decision: ResolutionDecision) -> str:
 
     If the entity node cannot be found, fall back to 'synthetic_demo' and log a warning.
     """
-    cypher = "MATCH (n {entity_id: $entity_id}) RETURN n.dataset AS dataset LIMIT 1"
+    cypher = (
+        f"MATCH (n) WHERE n.entity_id = $entity_id AND {entity_label_filter('n')} "
+        "RETURN n.dataset AS dataset LIMIT 1"
+    )
     with get_session() as session:
         result = session.run(cypher, {"entity_id": decision.entity_id})
         record = result.single()

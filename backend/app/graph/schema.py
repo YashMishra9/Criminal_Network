@@ -44,6 +44,26 @@ from app.graph.connection import get_session
 
 logger = logging.getLogger(__name__)
 
+# The eight CanonicalEntity labels from DOC3 §6.1. Structural nodes
+# (ResolutionDecision, EdgeRef, Evidence, Finding, Note, Case) also carry
+# identifier properties, so any lookup "by entity_id" must be restricted to these
+# labels or it will also match an entity's provenance nodes.
+CANONICAL_ENTITY_LABELS = (
+    "Person",
+    "Phone",
+    "Vehicle",
+    "Location",
+    "Organization",
+    "BankAccount",
+    "Transaction",
+    "Event",
+)
+
+
+def entity_label_filter(alias: str = "n") -> str:
+    """Return a Cypher boolean expression restricting *alias* to CanonicalEntity labels."""
+    return "(" + " OR ".join(f"{alias}:{label}" for label in CANONICAL_ENTITY_LABELS) + ")"
+
 
 # ---------------------------------------------------------------------------
 # Constraint definitions — (name, label, property)
