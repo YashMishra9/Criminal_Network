@@ -55,6 +55,36 @@ _BANK_ACCOUNT_RE = re.compile(
 # PAN number (Indian permanent account number)
 _PAN_RE = re.compile(r"\b([A-Z]{5}\d{4}[A-Z])\b")
 
+# Corporate-name suffix — the marker that makes a name an Organization rather than
+# a Person. Used both to classify structured fields (owner, company) and to find
+# organisation names in free text.
+_ORG_SUFFIX = (
+    r"(?:Pvt\.?\s*Ltd\.?|Private\s+Ltd\.?|Ltd\.?|Limited|LLP|LLC|Inc\.?|"
+    r"Corp\.?|Corporation|Co\.|Company|FZE|Enterprises?|Holdings?)"
+)
+_ORG_SUFFIX_RE = re.compile(_ORG_SUFFIX + r"$", re.IGNORECASE)
+
+# A capitalised name of up to five words ending in a corporate suffix,
+# e.g. "Khanna Enterprises Pvt Ltd" or "Nair Trading Co."
+_ORG_NAME_RE = re.compile(
+    r"\b([A-Z][A-Za-z&.'\-]*(?:\s+[A-Z][A-Za-z&.'\-]*){0,4}\s+" + _ORG_SUFFIX + r")\b"
+)
+
+
+def _looks_like_organization(value: str) -> bool:
+    """True when a name ends in a corporate suffix (Organization, not Person)."""
+    return bool(_ORG_SUFFIX_RE.search((value or "").strip()))
+
+
+# Role words that can precede a company name in free text ("Director Khanna
+# Enterprises Pvt Ltd") and are not part of the name itself.
+_ROLE_WORDS = frozenset({
+    "director", "managing", "executive", "chairman", "founder", "president",
+    "secretary", "treasurer", "chief", "head", "md", "ceo", "cfo", "coo",
+    "manager", "owner", "proprietor", "partner", "mr", "mrs", "ms", "dr",
+    "prof", "shri", "smt", "sri", "accused", "complainant", "suspect", "witness",
+})
+
 
 def _make_mention_id(record_id: str, entity_type: str, raw_value: str, idx: int = 0) -> str:
     """Generate a stable, globally-unique mention_id."""
@@ -69,6 +99,30 @@ def _make_rel_id(record_id: str, rel_type: str, from_id: str, to_id: str) -> str
         f"{record_id}|{rel_type}|{from_id}|{to_id}".encode()
     ).hexdigest()[:12]
     return f"rm_{rel_type.lower()[:6]}_{digest}"
+
+
+def _trim_org_name(name: str, person_names: List[str]) -> str:
+    """Drop a leading person name or role word from a text-scanned company name.
+
+    "Devendra Khanna Khanna Enterprises" -> "Khanna Enterprises";
+    "Director Khanna Enterprises Pvt Ltd" -> "Khanna Enterprises Pvt Ltd".
+    """
+    tokens = name.split()
+    changed = True
+    while changed and len(tokens) > 1:
+        changed = False
+        for person in person_names:
+            person_tokens = person.split()
+            if person_tokens and tokens[: len(person_tokens)] == person_tokens and len(tokens) > len(person_tokens):
+                tokens = tokens[len(person_tokens):]
+                changed = True
+                break
+        if changed:
+            continue
+        if tokens[0].strip(".,").lower() in _ROLE_WORDS:
+            tokens = tokens[1:]
+            changed = True
+    return " ".join(tokens)
 
 
 # ---------------------------------------------------------------------------
@@ -127,8 +181,9 @@ class RegexExtractor:
         # Always scan payload_text for additional phone/vehicle/account numbers
         # not already captured by structured extraction
         known_values = {m.raw_text for m in entities}
+        person_names = [m.raw_text for m in entities if m.entity_type == "Person"]
         extra_entities = self._scan_text(
-            record, record.payload_text or "", known_values
+            record, record.payload_text or "", known_values, person_names
         )
         entities.extend(extra_entities)
 
@@ -301,11 +356,16 @@ class RegexExtractor:
         entities.append(m_vehicle)
 
         if owner_name:
+            # A corporate owner ("Khanna Enterprises Pvt Ltd") is an Organization,
+            # not a Person — the OWNS edge is identical either way.
+            owner_type = (
+                "Organization" if _looks_like_organization(owner_name) else "Person"
+            )
             m_owner = EntityMention(
-                mention_id=_make_mention_id(record.record_id, "Person", owner_name),
+                mention_id=_make_mention_id(record.record_id, owner_type, owner_name),
                 record_id=record.record_id,
                 dataset=record.dataset,
-                entity_type="Person",
+                entity_type=owner_type,  # type: ignore[arg-type]
                 raw_text=owner_name,
                 normalized_value=None,
                 attributes={},
@@ -338,9 +398,17 @@ class RegexExtractor:
         entities: List[EntityMention] = []
         relationships: List[RelationshipMention] = []
 
-        # Extract persons from accused/known_associates/suspect lists
-        person_fields = ["accused", "suspects", "known_associates", "complainant_name"]
+        # Extract persons from accused/known_associates/suspect lists, and from
+        # police-report persons_of_interest entries.
+        person_fields = [
+            "accused",
+            "suspects",
+            "known_associates",
+            "complainant_name",
+            "persons_of_interest",
+        ]
         persons: List[EntityMention] = []
+        person_companies: List[Tuple[EntityMention, str]] = []
         for field in person_fields:
             val = payload.get(field)
             if isinstance(val, list):
@@ -348,6 +416,11 @@ class RegexExtractor:
                     name_str = (name.get("name", "") if isinstance(name, dict) else str(name)).strip()
                     if name_str:
                         alias = (name.get("alias") if isinstance(name, dict) else None)
+                        attributes: Dict[str, Any] = {}
+                        if alias:
+                            attributes["alias"] = alias
+                        if isinstance(name, dict) and name.get("role"):
+                            attributes["role"] = name["role"]
                         m = EntityMention(
                             mention_id=_make_mention_id(record.record_id, "Person", name_str, i),
                             record_id=record.record_id,
@@ -355,11 +428,41 @@ class RegexExtractor:
                             entity_type="Person",
                             raw_text=name_str,
                             normalized_value=None,
-                            attributes={"alias": alias} if alias else {},
+                            attributes=attributes,
                             extraction_method="regex",
                             confidence=0.8,
                         )
                         persons.append(m)
+                        if isinstance(name, dict):
+                            # Associates named inside a person entry are people too.
+                            associates = name.get("known_associates")
+                            if isinstance(associates, list):
+                                for j, associate in enumerate(associates):
+                                    associate_name = (
+                                        associate.get("name", "")
+                                        if isinstance(associate, dict)
+                                        else str(associate)
+                                    ).strip()
+                                    if associate_name and associate_name != name_str:
+                                        persons.append(
+                                            EntityMention(
+                                                mention_id=_make_mention_id(
+                                                    record.record_id, "Person", associate_name, f"{i}-assoc-{j}"
+                                                ),
+                                                record_id=record.record_id,
+                                                dataset=record.dataset,
+                                                entity_type="Person",
+                                                raw_text=associate_name,
+                                                normalized_value=None,
+                                                attributes={"known_associate_of": name_str},
+                                                extraction_method="regex",
+                                                confidence=0.75,
+                                            )
+                                        )
+                            # A person entry may name the company they work for.
+                            company = str(name.get("company", "")).strip()
+                            if company:
+                                person_companies.append((m, company))
             elif isinstance(val, str) and val.strip():
                 m = EntityMention(
                     mention_id=_make_mention_id(record.record_id, "Person", val.strip()),
@@ -398,6 +501,43 @@ class RegexExtractor:
                     )
                     orgs.append(m)
         entities.extend(orgs)
+
+        # Companies named on a person entry are Organization mentions in their own right.
+        for person, company in person_companies:
+            if not any(org.raw_text == company for org in orgs):
+                org = EntityMention(
+                    mention_id=_make_mention_id(record.record_id, "Organization", company, len(orgs)),
+                    record_id=record.record_id,
+                    dataset=record.dataset,
+                    entity_type="Organization",
+                    raw_text=company,
+                    normalized_value=None,
+                    attributes={},
+                    extraction_method="regex",
+                    confidence=0.85,
+                )
+                orgs.append(org)
+                entities.append(org)
+            else:
+                org = next(item for item in orgs if item.raw_text == company)
+
+            relationships.append(
+                RelationshipMention(
+                    relationship_mention_id=_make_rel_id(
+                        record.record_id, "WORKS_FOR", person.mention_id, org.mention_id
+                    ),
+                    record_id=record.record_id,
+                    dataset=record.dataset,
+                    relationship_type="WORKS_FOR",
+                    from_mention_id=person.mention_id,
+                    to_mention_id=org.mention_id,
+                    occurred_at=record.occurred_at,
+                    attributes={"role": person.attributes.get("role")}
+                    if person.attributes.get("role")
+                    else {},
+                    extraction_method="regex",
+                )
+            )
 
         # WORKS_FOR: each person who appears alongside an organization
         if persons and orgs:
@@ -511,14 +651,13 @@ class RegexExtractor:
 
         display_name = str(payload.get("display_name", "")).strip()
         account_name = str(payload.get("account_name", "")).strip()
+        company = str(payload.get("company", "")).strip()
         platform = payload.get("platform", "")
         raw_name = display_name or account_name
 
         if raw_name:
-            # Heuristic: company/org indicators → Organization, else Person
-            org_indicators = ["Ltd", "Pvt", "Inc", "Corp", "Co.", "Enterprise", "FZE", "LLC"]
-            is_org = any(ind.lower() in raw_name.lower() for ind in org_indicators)
-            etype = "Organization" if is_org else "Person"
+            # Heuristic: corporate suffix → Organization, else Person
+            etype = "Organization" if _looks_like_organization(raw_name) else "Person"
 
             m = EntityMention(
                 mention_id=_make_mention_id(record.record_id, etype, raw_name),
@@ -533,6 +672,23 @@ class RegexExtractor:
             )
             entities.append(m)
 
+        # A post that names the author's company mentions that organisation too
+        # (e.g. a director posting "Khanna Enterprises Pvt Ltd").
+        if company and not any(e.raw_text == company for e in entities):
+            entities.append(
+                EntityMention(
+                    mention_id=_make_mention_id(record.record_id, "Organization", company, 0),
+                    record_id=record.record_id,
+                    dataset=record.dataset,
+                    entity_type="Organization",
+                    raw_text=company,
+                    normalized_value=None,
+                    attributes={"platform": platform, "role": "company"},
+                    extraction_method="regex",
+                    confidence=0.8,
+                )
+            )
+
         return entities, []
 
     def _extract_rss(
@@ -546,9 +702,13 @@ class RegexExtractor:
     # ------------------------------------------------------------------
 
     def _scan_text(
-        self, record: RawRecord, text: str, known_values: set
+        self,
+        record: RawRecord,
+        text: str,
+        known_values: set,
+        person_names: Optional[List[str]] = None,
     ) -> List[EntityMention]:
-        """Scan free text for phones, vehicle plates, and bank accounts."""
+        """Scan free text for phones, vehicle plates, bank accounts and organisation names."""
         extra: List[EntityMention] = []
 
         # Phones
@@ -596,6 +756,27 @@ class RegexExtractor:
                 )
                 known_values.add(raw)
                 extra.append(em)
+
+        # Organisation names (corporate suffix in free text, e.g. "Khanna Enterprises Pvt Ltd")
+        for m in _ORG_NAME_RE.finditer(text):
+            raw = _trim_org_name(m.group(1).strip().rstrip(".,;"), person_names or [])
+            if not raw or raw in known_values:
+                continue
+            if any(raw.lower() in known.lower() or known.lower() in raw.lower() for known in known_values):
+                continue
+            em = EntityMention(
+                mention_id=_make_mention_id(record.record_id, "Organization", raw, len(extra)),
+                record_id=record.record_id,
+                dataset=record.dataset,
+                entity_type="Organization",
+                raw_text=raw,
+                normalized_value=None,
+                attributes={"found_in": "text"},
+                extraction_method="regex",
+                confidence=0.75,
+            )
+            known_values.add(raw)
+            extra.append(em)
 
         return extra
 
