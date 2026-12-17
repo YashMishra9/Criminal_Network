@@ -217,5 +217,8 @@ def test_main_app_still_has_all_routers_and_handlers():
     )
     if r1.status_code == 503:
         assert r1.json()["error"]["type"] == "graph_unavailable"
+    # G3 implements /cases: an empty body is a typed validation error through the
+    # A6 envelope, not an ad-hoc shape and not a stub.
     r2 = c.post("/api/v1/cases")
-    assert r2.status_code == 501, f"Expected 501 stub for POST /cases, got {r2.status_code}"
+    assert r2.status_code == 400, f"Expected 400 for POST /cases with no body, got {r2.status_code}"
+    assert r2.json()["error"]["type"] == "validation_error"

@@ -21,7 +21,7 @@ Covers (F4.md §13 + DOC3 §10 / §12.8):
     - POST /api/v1/ask → 200 with status:"validation_failed".
     - POST /api/v1/ask → 200 with status:"no_result".
     - POST /api/v1/ask → 503 when graph is unavailable.
-    - POST /api/v1/ask with missing question field → 422 (FastAPI validation).
+    - POST /api/v1/ask with missing question field → 400 validation_error (DOC3 §13 envelope).
     - dataset defaults to "synthetic_demo" when omitted.
     - Response shape matches DOC3 §10 exactly (field-for-field).
 """
@@ -699,12 +699,16 @@ class TestAskAPIEndpointGraphUnavailable:
 class TestAskAPIEndpointRequestValidation:
     """FastAPI request schema validation."""
 
-    def test_missing_question_returns_422(self):
+    def test_missing_question_returns_400_validation_error(self):
+        """DOC3 §13: a malformed request is validation_error / HTTP 400, in the envelope."""
         resp = client.post(
             "/api/v1/ask",
             json={"dataset": "synthetic_demo"},
         )
-        assert resp.status_code == 422
+        assert resp.status_code == 400
+        body = resp.json()
+        assert body["error"]["type"] == "validation_error"
+        assert "question" in str(body["error"]["details"])
 
     def test_empty_question_accepted(self):
         """AskRequest.question is a str — empty string is valid schema-wise."""
@@ -717,7 +721,7 @@ class TestAskAPIEndpointRequestValidation:
                 json={"question": "", "dataset": "synthetic_demo", "as_of": None},
             )
         # AskService handles it (may succeed or return llm_unavailable)
-        assert resp.status_code in (200, 422)
+        assert resp.status_code in (200, 400)
 
     def test_dataset_defaults_to_synthetic_demo(self):
         """AskRequest.dataset defaults to 'synthetic_demo' if omitted."""
@@ -738,7 +742,7 @@ class TestAskAPIEndpointRequestValidation:
             )
 
         # Either the request used the default dataset or was rejected
-        assert resp.status_code in (200, 422)
+        assert resp.status_code in (200, 400)
         if resp.status_code == 200:
             body = resp.json()
             assert body["status"] in ("no_result", "ok", "llm_unavailable", "validation_failed")

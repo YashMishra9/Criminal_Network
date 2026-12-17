@@ -17,6 +17,8 @@ import logging
 from typing import Any, Literal, Optional
 
 from fastapi import FastAPI, Request
+from fastapi.encoders import jsonable_encoder
+from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel
 
@@ -171,6 +173,30 @@ def register_exception_handlers(app: FastAPI) -> None:
     """
     for exc_class in ALL_API_ERROR_TYPES:
         app.add_exception_handler(exc_class, _make_handler(exc_class))
+
+    # DOC3 §13: a malformed request is `validation_error` / HTTP 400. FastAPI's own
+    # RequestValidationError (missing/invalid body or query fields) defaults to a
+    # bare 422 `{"detail": ...}` body, which is not the contract envelope — translate
+    # it so every non-2xx response the API can produce uses ErrorResponse.
+    async def _request_validation_handler(
+        request: Request, exc: RequestValidationError
+    ) -> JSONResponse:
+        logger.warning(
+            "API error [%s %s]: RequestValidationError — %s",
+            request.method,
+            request.url.path,
+            exc.errors(),
+        )
+        body = ErrorResponse(
+            error=ErrorDetail(
+                type="validation_error",
+                message="Request payload failed validation.",
+                details={"errors": jsonable_encoder(exc.errors())},
+            )
+        ).model_dump()
+        return JSONResponse(status_code=400, content=body)
+
+    app.add_exception_handler(RequestValidationError, _request_validation_handler)
 
     # Catch-all: any unhandled exception becomes internal_error/500
     async def _unhandled_handler(request: Request, exc: Exception) -> JSONResponse:
