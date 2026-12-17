@@ -19,7 +19,7 @@ from app.contracts.analytics import AnalyticsRequest
 from app.contracts.errors import DatasetIsolationViolationError
 from app.evidence.resolver import evidence_resolver
 from app.graph.connection import get_session, health_check
-from app.graph.schema import apply_schema
+from app.graph.schema import apply_schema, entity_label_filter
 from app.ingestion.pipeline import ingest_records
 from app.ingestion.synthetic_adapter import SyntheticAdapter
 from app.llm.client import LLMResultUnavailable
@@ -141,8 +141,12 @@ def test_alias_merging_collapses_khanna_entities(seeded_graph):
     assert len(khanna_orgs) == 1, [row["display_name"] for row in khanna_orgs]
 
     with get_session() as session:
+        # entity_id also exists on ResolutionDecision nodes (DOC3 §1.7), so the
+        # lookup must be restricted to CanonicalEntity labels or `.single()`
+        # returns an arbitrary row (and `resolved_from` is null there).
         mentions = session.run(
-            "MATCH (n {entity_id: $entity_id}) RETURN size(n.resolved_from) AS mentions",
+            f"MATCH (n) WHERE n.entity_id = $entity_id AND {entity_label_filter('n')} "
+            "RETURN size(n.resolved_from) AS mentions",
             {"entity_id": khanna_orgs[0]["entity_id"]},
         ).single()
     assert mentions["mentions"] >= 2
