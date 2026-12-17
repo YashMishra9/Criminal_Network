@@ -86,6 +86,22 @@ def _clear_synthetic_data() -> None:
     logger.info("Clearing existing synthetic_demo data …")
     with get_session() as session:
         session.run("MATCH (n {dataset: 'synthetic_demo'}) DETACH DELETE n")
+        # ResolutionDecision/Note nodes carry no dataset property (DOC3 §1.7, §1.10);
+        # remove the ones whose owning entity/case is gone so re-seeding stays clean.
+        session.run(
+            """
+            MATCH (rd:ResolutionDecision)
+            WHERE NOT EXISTS { MATCH ()-[:RESOLVED_FROM]->(rd) }
+            DETACH DELETE rd
+            """
+        )
+        session.run(
+            """
+            MATCH (n:Note)
+            WHERE NOT EXISTS { MATCH (:Case {case_id: n.case_id}) }
+            DETACH DELETE n
+            """
+        )
     logger.info("Cleared.")
 
 
