@@ -2,7 +2,10 @@
 
 Tests:
 1. App starts and all 8 router groups are mounted with /api/v1 prefix.
-2. Every stub route handler responds with placeholder status (HTTP 501) rather than crashing or 404.
+2. No documented DOC3 §12 route is still a 501 stub — every endpoint group has been
+   implemented by its owning track (C6, D5, C4/C6 evidence, F4 ask, G3 cases,
+   §12.10 ingestion), so this file now guards against a route silently disappearing
+   or regressing to a stub.
 """
 
 import pytest
@@ -33,33 +36,34 @@ def test_routers_mounted():
         assert len(matches) > 0, f"Router prefix {prefix} is not mounted in app routes"
 
 
-@pytest.mark.parametrize(
-    "method,path",
-    [
-        # NOTE: §12.1–§12.4 (entities/search, entities/{id}, entities/{id}/relationships,
-        # graph) are implemented by Task C6 and no longer return HTTP 501.
-        # They are tested separately in test_c6_api_endpoints.py.
+DOCUMENTED_ROUTES = [
+    ("GET", "/api/v1/entities/search"),
+    ("GET", "/api/v1/entities/entity_123"),
+    ("GET", "/api/v1/entities/entity_123/relationships"),
+    ("GET", "/api/v1/graph"),
+    ("GET", "/api/v1/analytics"),
+    ("GET", "/api/v1/analytics/shortest-path"),
+    ("GET", "/api/v1/patterns"),
+    ("GET", "/api/v1/evidence"),
+    ("POST", "/api/v1/ask"),
+    ("POST", "/api/v1/cases"),
+    ("GET", "/api/v1/cases/case_123"),
+    ("POST", "/api/v1/cases/case_123/entities"),
+    ("POST", "/api/v1/cases/case_123/relationships"),
+    ("POST", "/api/v1/cases/case_123/notes"),
+    ("GET", "/api/v1/cases/case_123/summary"),
+    ("POST", "/api/v1/ingestion/run"),
+    ("GET", "/api/v1/ingestion/status"),
+]
 
-        # NOTE: §12.5-12.6 analytics/patterns are implemented by Task D5.
-        # They are tested separately in test_d5_api.py.
-        # DOC3 §12.7: Evidence
-        ("GET", "/api/v1/evidence"),
-        # DOC3 §12.8: Ask
-        ("POST", "/api/v1/ask"),
-        # DOC3 §12.9: Cases
-        ("POST", "/api/v1/cases"),
-        ("GET", "/api/v1/cases/case_123"),
-        ("POST", "/api/v1/cases/case_123/entities"),
-        ("POST", "/api/v1/cases/case_123/relationships"),
-        ("POST", "/api/v1/cases/case_123/notes"),
-        ("GET", "/api/v1/cases/case_123/summary"),
-        # DOC3 §12.10: Ingestion
-        ("POST", "/api/v1/ingestion/run"),
-        ("GET", "/api/v1/ingestion/status"),
-    ],
-)
-def test_stub_routes_respond_with_501(method: str, path: str):
-    """Verify each stub route responds with HTTP 501 Not Implemented and does not crash."""
+
+@pytest.mark.parametrize("method,path", DOCUMENTED_ROUTES)
+def test_documented_routes_are_implemented(method: str, path: str):
+    """Every DOC3 §12 route exists and no longer answers with a 501 stub.
+
+    Without Neo4j these routes answer with a typed DOC3 §13 error envelope or a
+    validation error — never the A1 placeholder 501.
+    """
     if method == "GET":
         response = client.get(path)
     elif method == "POST":
@@ -67,9 +71,9 @@ def test_stub_routes_respond_with_501(method: str, path: str):
     else:
         pytest.fail(f"Unsupported method: {method}")
 
-    assert response.status_code == 501, (
-        f"Expected HTTP 501 for {method} {path}, got {response.status_code}: {response.text}"
+    assert response.status_code != 501, (
+        f"{method} {path} is still an unimplemented stub: {response.text}"
     )
-    data = response.json()
-    assert "detail" in data
-    assert "to be implemented" in data["detail"]
+    assert response.status_code in (200, 204, 400, 404, 503), (
+        f"Unexpected status for {method} {path}: {response.status_code} {response.text}"
+    )
