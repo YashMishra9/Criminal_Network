@@ -1,8 +1,30 @@
-"""DOC3 §1.12 — AnalyticsResult and ShortestPathResult."""
+"""DOC3 §1.12 and §7 — AnalyticsRequest, AnalyticsResult, ShortestPathResult."""
 
-from typing import List, Optional
+from typing import List, Literal, Optional
 
 from pydantic import BaseModel
+
+AnalyticsAlgorithm = Literal["degree", "betweenness", "pagerank", "community", "shortest_path"]
+
+
+class AnalyticsRequest(BaseModel):
+    """Input to the Analytics Service.
+
+    DOC3 §7.
+    """
+
+    dataset: str
+    """Required, no cross-dataset analytics by default (Contract Invariant 2)."""
+
+    as_of: Optional[str] = None
+    """Optional temporal filter (DOC3 §2.4A); null = full current graph."""
+
+    algorithms: List[AnalyticsAlgorithm]
+
+    shortest_path_from: Optional[str] = None
+    """Entity ID; required only if "shortest_path" is requested."""
+
+    shortest_path_to: Optional[str] = None
 
 
 class CentralityEntry(BaseModel):
