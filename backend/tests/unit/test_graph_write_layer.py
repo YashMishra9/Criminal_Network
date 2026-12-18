@@ -319,6 +319,55 @@ def test_write_resolution_decision_calls_session():
     assert mock_session.run.call_count >= 1
 
 
+def test_write_entity_sets_entity_type_and_dataset():
+    """write_entity persists entity_type and dataset so C6 read endpoints find it."""
+    ent = _make_entity(entity_id="ent-live", entity_type="Organization", dataset="live_public")
+    mock_session = MagicMock()
+    mock_session.__enter__ = MagicMock(return_value=mock_session)
+    mock_session.__exit__ = MagicMock(return_value=False)
+
+    with patch("app.graph.write_layer.get_session", return_value=mock_session):
+        write_entity(ent)
+
+    cypher, params = mock_session.run.call_args[0]
+    assert "n.entity_type" in cypher
+    assert "n.dataset" in cypher
+    assert params["entity_type"] == "Organization"
+    assert params["dataset"] == "live_public"
+
+
+def test_write_resolution_decision_uses_entity_dataset_not_hardcoded():
+    """write_resolution_decision derives dataset dynamically from the entity."""
+    dec = _make_decision(entity_id="ent-live-1")
+
+    mock_derive_result = MagicMock()
+    mock_derive_result.single.return_value = {"dataset": "live_public"}
+    mock_write_result = MagicMock()
+    mock_write_result.single.return_value = {"matched": 1}
+
+    mock_session = MagicMock()
+    mock_session.run.side_effect = [
+        mock_derive_result,  # _derive_dataset
+        mock_write_result,   # cypher_decision
+        mock_write_result,   # RESOLVED_FROM
+        mock_write_result,   # BASED_ON #1
+        mock_write_result,   # BASED_ON #2
+    ]
+    mock_session.__enter__ = MagicMock(return_value=mock_session)
+    mock_session.__exit__ = MagicMock(return_value=False)
+
+    with patch("app.graph.write_layer.get_session", return_value=mock_session):
+        write_resolution_decision(dec)
+
+    # Second run() call creates the ResolutionDecision node
+    decision_cypher, decision_params = mock_session.run.call_args_list[1][0]
+    assert "rd.dataset" in decision_cypher
+    assert decision_params["dataset"] == "live_public"
+    # BASED_ON calls also carry live_public dataset
+    based_on_params = mock_session.run.call_args_list[3][0][1]
+    assert based_on_params["dataset"] == "live_public"
+
+
 # ===========================================================================
 # C2 — evidence_from_raw_record helper
 # ===========================================================================

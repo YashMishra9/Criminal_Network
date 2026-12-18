@@ -83,23 +83,27 @@ def write_entity(entity: CanonicalEntity) -> None:
     cypher = f"""
     MERGE (n:{label} {{entity_id: $entity_id}})
     ON CREATE SET
-        n.dataset         = $dataset,
-        n.display_name    = $display_name,
-        n.resolved_from   = $resolved_from,
+        n.dataset           = $dataset,
+        n.entity_type       = $entity_type,
+        n.display_name      = $display_name,
+        n.resolved_from     = $resolved_from,
         n.resolution_method = $resolution_method,
-        n.attributes_json = $attributes_json,
-        n.created_at      = $created_at,
-        n.updated_at      = $updated_at
+        n.attributes_json   = $attributes_json,
+        n.created_at        = $created_at,
+        n.updated_at        = $updated_at
     ON MATCH SET
-        n.display_name    = $display_name,
-        n.resolved_from   = $resolved_from,
+        n.display_name      = $display_name,
+        n.dataset           = $dataset,
+        n.entity_type       = $entity_type,
+        n.resolved_from     = $resolved_from,
         n.resolution_method = $resolution_method,
-        n.attributes_json = $attributes_json,
-        n.updated_at      = $updated_at
+        n.attributes_json   = $attributes_json,
+        n.updated_at        = $updated_at
     """
     params = {
         "entity_id": entity.entity_id,
         "dataset": entity.dataset,
+        "entity_type": entity.entity_type,
         "display_name": entity.display_name,
         "resolved_from": entity.resolved_from,
         "resolution_method": entity.resolution_method,
@@ -356,20 +360,26 @@ def write_resolution_decision(decision: ResolutionDecision) -> None:
     """
     import json as _json
 
+    dataset = _derive_dataset(decision)
+
     cypher_decision = """
     MERGE (rd:ResolutionDecision {decision_id: $decision_id})
     ON CREATE SET
         rd.entity_id         = $entity_id,
         rd.mention_ids       = $mention_ids,
+        rd.dataset           = $dataset,
         rd.source_record_ids = $source_record_ids,
         rd.outcome           = $outcome,
         rd.method            = $method,
         rd.matched_on        = $matched_on,
         rd.score             = $score,
         rd.decided_at        = $decided_at
+    ON MATCH SET
+        rd.dataset           = $dataset
     """
     params_decision = {
         "decision_id": decision.decision_id,
+        "dataset": dataset,
         "entity_id": decision.entity_id,
         "mention_ids": decision.mention_ids,
         "source_record_ids": decision.source_record_ids,
@@ -404,7 +414,6 @@ def write_resolution_decision(decision: ResolutionDecision) -> None:
         })
 
         # 3. BASED_ON: ResolutionDecision -> Evidence (one per source_record_id)
-        dataset = _derive_dataset(decision)
         for source_record_id in decision.source_record_ids:
             result = session.run(cypher_based_on, {
                 "decision_id": decision.decision_id,

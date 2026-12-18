@@ -44,3 +44,29 @@ def test_routes_are_implemented_not_missing_or_stubbed(method: str, path: str):
         response = client.post(path, json={})
 
     assert response.status_code not in (404, 501), response.text
+
+
+def test_cors_allows_frontend_origin():
+    """Verify CORS headers are returned for local Next.js and Vercel origins."""
+    response = client.options(
+        "/api/v1/graph",
+        headers={
+            "Origin": "http://localhost:3000",
+            "Access-Control-Request-Method": "GET",
+        },
+    )
+    assert response.status_code == 200
+    assert response.headers.get("access-control-allow-origin") == "http://localhost:3000"
+
+    vercel_resp = client.options(
+        "/api/v1/ask",
+        headers={
+            "Origin": "https://criminal-network-demo.vercel.app",
+            "Access-Control-Request-Method": "POST",
+        },
+    )
+    assert vercel_resp.status_code == 200
+    assert (
+        vercel_resp.headers.get("access-control-allow-origin")
+        == "https://criminal-network-demo.vercel.app"
+    )

@@ -22,6 +22,8 @@ from typing import Any, Dict, List, Optional
 from fastapi import APIRouter
 from neo4j.exceptions import AuthError, ServiceUnavailable
 
+from app.analytics.service import AnalyticsService
+from app.contracts.analytics import AnalyticsRequest
 from app.contracts.entity import CanonicalEntity
 from app.contracts.errors import GraphUnavailableError
 from app.contracts.relationship import Relationship
@@ -201,7 +203,10 @@ async def get_graph(
         # ----------------------------------------------------------------
         entities: List[CanonicalEntity] = []
 
-        entity_params: Dict[str, Any] = {"dataset": dataset}
+        entity_params: Dict[str, Any] = {
+            "dataset": dataset,
+            "entity_labels": sorted(_ALLOWED_ENTITY_TYPES),
+        }
 
         if rel_entity_ids:
             entity_params["rel_entity_ids"] = list(rel_entity_ids)
@@ -209,10 +214,20 @@ async def get_graph(
         # Build extra filters
         extra_entity_conditions = []
         if community:
-            extra_entity_conditions.append("n.community = $community")
+            extra_entity_conditions.append(
+                "(n.community = $community OR $community_via_analytics)"
+            )
             entity_params["community"] = community
+            entity_params["community_via_analytics"] = True
         if pattern:
-            extra_entity_conditions.append("n.pattern = $pattern")
+            extra_entity_conditions.append(
+                "("
+                "n.pattern = $pattern "
+                "OR EXISTS { MATCH (:Finding {dataset: $dataset, rule_id: $pattern})-[:CONCERNS]->(n) } "
+                "OR EXISTS { MATCH (:Finding {dataset: $dataset, rule_id: $pattern})-[:CONCERNS]->(er:EdgeRef) "
+                "WHERE er.from_entity_id = n.entity_id OR er.to_entity_id = n.entity_id }"
+                ")"
+            )
             entity_params["pattern"] = pattern
 
         extra_where = (" AND " + " AND ".join(extra_entity_conditions)
@@ -229,12 +244,16 @@ async def get_graph(
                   AND n.entity_id IN $rel_entity_ids{extra_where}
                 RETURN
                     n.entity_id         AS entity_id,
-                    n.entity_type       AS entity_type,
+                    coalesce(
+                        n.entity_type,
+                        head([label IN labels(n) WHERE label IN $entity_labels])
+                    )                   AS entity_type,
                     n.dataset           AS dataset,
                     n.display_name      AS display_name,
                     n.attributes_json   AS attributes_json,
                     n.resolved_from     AS resolved_from,
                     n.resolution_method AS resolution_method,
+                    n.community         AS community,
                     n.created_at        AS created_at,
                     n.updated_at        AS updated_at
                 ORDER BY n.display_name
@@ -247,23 +266,33 @@ async def get_graph(
                   AND n.entity_id IN $rel_entity_ids{extra_where}
                 RETURN
                     n.entity_id         AS entity_id,
-                    n.entity_type       AS entity_type,
+                    coalesce(
+                        n.entity_type,
+                        head([label IN labels(n) WHERE label IN $entity_labels])
+                    )                   AS entity_type,
                     n.dataset           AS dataset,
                     n.display_name      AS display_name,
                     n.attributes_json   AS attributes_json,
                     n.resolved_from     AS resolved_from,
                     n.resolution_method AS resolution_method,
+                    n.community         AS community,
                     n.created_at        AS created_at,
                     n.updated_at        AS updated_at
                 ORDER BY n.display_name
                 """
 
+            entity_node_communities: Dict[str, Any] = {}
             with get_session() as session:
                 for record in session.run(entity_cypher_a, entity_params):
                     et = record.get("entity_type")
                     if et not in _ALLOWED_ENTITY_TYPES:
                         continue
-                    entities.append(_row_to_entity(record))
+                    ent = _row_to_entity(record)
+                    entities.append(ent)
+                    if record.get("community") is not None:
+                        entity_node_communities[ent.entity_id] = record.get("community")
+        else:
+            entity_node_communities = {}
 
         # Fetch isolated entities (Rule 2b) — only when no entity_types filter
         # constrains them (or when the filter includes their type).
@@ -283,20 +312,28 @@ async def get_graph(
           }}
         RETURN
             n.entity_id         AS entity_id,
-            n.entity_type       AS entity_type,
+            coalesce(
+                n.entity_type,
+                head([label IN labels(n) WHERE label IN $entity_labels])
+            )                   AS entity_type,
             n.dataset           AS dataset,
             n.display_name      AS display_name,
             n.attributes_json   AS attributes_json,
             n.resolved_from     AS resolved_from,
             n.resolution_method AS resolution_method,
+            n.community         AS community,
             n.created_at        AS created_at,
             n.updated_at        AS updated_at
         ORDER BY n.display_name
         """
 
-        iso_params: Dict[str, Any] = {"dataset": dataset}
+        iso_params: Dict[str, Any] = {
+            "dataset": dataset,
+            "entity_labels": sorted(_ALLOWED_ENTITY_TYPES),
+        }
         if community:
             iso_params["community"] = community
+            iso_params["community_via_analytics"] = True
         if pattern:
             iso_params["pattern"] = pattern
 
@@ -305,7 +342,43 @@ async def get_graph(
                 et = record.get("entity_type")
                 if et not in _ALLOWED_ENTITY_TYPES:
                     continue
-                entities.append(_row_to_entity(record))
+                ent = _row_to_entity(record)
+                entities.append(ent)
+                if record.get("community") is not None:
+                    entity_node_communities[ent.entity_id] = record.get("community")
+
+        # Resolve community membership dynamically via D1 when `community` is supplied
+        if community and entities:
+            node_prop_matches = {
+                eid for eid, cid in entity_node_communities.items() if cid == community
+            }
+            if node_prop_matches:
+                entities = [e for e in entities if e.entity_id in node_prop_matches]
+            else:
+                analytics_res = AnalyticsService().compute_analytics(
+                    AnalyticsRequest(
+                        dataset=dataset,
+                        as_of=as_of,
+                        algorithms=["community"],
+                    ),
+                    relationships=relationships,
+                    nodes=[e.entity_id for e in entities],
+                )
+                community_entity_ids = {
+                    c.entity_id
+                    for c in analytics_res.communities
+                    if c.community_id == community
+                }
+                entities = [
+                    e for e in entities if e.entity_id in community_entity_ids
+                ]
+
+        if community or pattern or req_entity_types:
+            visible_ids = {e.entity_id for e in entities}
+            relationships = [
+                r for r in relationships
+                if r.from_entity_id in visible_ids and r.to_entity_id in visible_ids
+            ]
 
         return {
             "entities": entities,

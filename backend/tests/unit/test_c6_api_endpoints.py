@@ -575,6 +575,92 @@ class TestInvariant14Compliance:
         )
 
 
+class TestC6RealGraphFiltersAndLabels:
+    """Verify entity_type label fallback, pattern CONCERNS filtering, and D1 community filtering."""
+
+    def test_entities_search_and_get_use_label_fallback_in_cypher(self):
+        row = _make_entity_row()
+        mock_sess = _mock_session([row])
+        with patch("app.api.entities.get_session", return_value=mock_sess):
+            client.get("/api/v1/entities/search?q=Rahul")
+            cypher_search, params_search = mock_sess.run.call_args[0]
+            assert "labels(n)" in cypher_search
+            assert "entity_labels" in params_search
+
+        mock_sess2 = _mock_session([row])
+        with patch("app.api.entities.get_session", return_value=mock_sess2):
+            client.get("/api/v1/entities/ent-001")
+            cypher_get, params_get = mock_sess2.run.call_args_list[0][0]
+            assert "labels(n)" in cypher_get
+            assert "entity_labels" in params_get
+
+    def test_graph_pattern_filter_matches_finding_concerns_in_cypher(self):
+        rel = _make_rel_row(relationship_id="rel-001", from_entity_id="ent-001", to_entity_id="ent-002")
+        ent1 = _make_entity_row(entity_id="ent-001")
+        ent2 = _make_entity_row(entity_id="ent-002")
+        captured_cyphers = []
+
+        def fake_session():
+            call_idx = len(captured_cyphers)
+            rows = [rel] if call_idx == 0 else ([ent1, ent2] if call_idx == 1 else [])
+            mock_s = _mock_session(rows)
+            orig_run = mock_s.run
+
+            def capture(cypher, params):
+                captured_cyphers.append((cypher, params))
+                return orig_run(cypher, params)
+
+            mock_s.run = capture
+            return mock_s
+
+        with patch("app.api.graph.get_session", side_effect=fake_session):
+            resp = client.get("/api/v1/graph?pattern=bridge_entity_v1")
+
+        assert resp.status_code == 200
+        assert len(captured_cyphers) >= 2
+        entity_cypher, entity_params = captured_cyphers[1]
+        assert "Finding" in entity_cypher and "CONCERNS" in entity_cypher
+        assert entity_params["pattern"] == "bridge_entity_v1"
+
+    def test_graph_community_filter_resolves_via_d1_and_intersects_edges(self):
+        # Two disconnected components: (ent-a)-(ent-b) and isolated/component (ent-c)-(ent-d)
+        rel1 = _make_rel_row(relationship_id="r1", from_entity_id="ent-a", to_entity_id="ent-b")
+        rel2 = _make_rel_row(relationship_id="r2", from_entity_id="ent-c", to_entity_id="ent-d")
+        ent_a = _make_entity_row(entity_id="ent-a", display_name="A")
+        ent_b = _make_entity_row(entity_id="ent-b", display_name="B")
+        ent_c = _make_entity_row(entity_id="ent-c", display_name="C")
+        ent_d = _make_entity_row(entity_id="ent-d", display_name="D")
+
+        sessions = iter([
+            _mock_session([rel1, rel2]),
+            _mock_session([ent_a, ent_b, ent_c, ent_d]),
+            _mock_session([]),
+        ])
+        with patch("app.api.graph.get_session", side_effect=lambda: next(sessions)):
+            resp = client.get("/api/v1/graph?community=community_1")
+
+        assert resp.status_code == 200
+        body = resp.json()
+        assert {e["entity_id"] for e in body["entities"]} == {"ent-c", "ent-d"}
+        assert [r["relationship_id"] for r in body["relationships"]] == ["r2"]
+
+    def test_graph_entity_types_filter_drops_edges_with_missing_endpoints(self):
+        rel = _make_rel_row(relationship_id="r1", from_entity_id="ent-person", to_entity_id="ent-phone")
+        ent_person = _make_entity_row(entity_id="ent-person", entity_type="Person")
+        sessions = iter([
+            _mock_session([rel]),
+            _mock_session([ent_person]),  # only Person returned; Phone excluded
+            _mock_session([]),
+        ])
+        with patch("app.api.graph.get_session", side_effect=lambda: next(sessions)):
+            resp = client.get("/api/v1/graph?entity_types=Person")
+
+        assert resp.status_code == 200
+        body = resp.json()
+        assert [e["entity_id"] for e in body["entities"]] == ["ent-person"]
+        assert body["relationships"] == []
+
+
 # ===========================================================================
 # Live integration tests (post-H3, neo4j_live guard)
 # ===========================================================================

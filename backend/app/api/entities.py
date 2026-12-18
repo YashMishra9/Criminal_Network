@@ -168,7 +168,10 @@ async def search_entities(
         WHERE n.entity_id IS NOT NULL AND {where_clause}
         RETURN
             n.entity_id         AS entity_id,
-            n.entity_type       AS entity_type,
+            coalesce(
+                n.entity_type,
+                head([label IN labels(n) WHERE label IN $entity_labels])
+            )                   AS entity_type,
             n.dataset           AS dataset,
             n.display_name      AS display_name,
             n.attributes_json   AS attributes_json,
@@ -179,6 +182,7 @@ async def search_entities(
         ORDER BY n.display_name
         LIMIT 200
         """
+        params["entity_labels"] = sorted(_ALLOWED_ENTITY_TYPES)
 
     try:
         results = []
@@ -216,7 +220,10 @@ async def get_entity(
     WHERE n.dataset IS NOT NULL AND n.display_name IS NOT NULL
     RETURN
         n.entity_id         AS entity_id,
-        n.entity_type       AS entity_type,
+        coalesce(
+            n.entity_type,
+            head([label IN labels(n) WHERE label IN $entity_labels])
+        )                   AS entity_type,
         n.dataset           AS dataset,
         n.display_name      AS display_name,
         n.attributes_json   AS attributes_json,
@@ -247,7 +254,13 @@ async def get_entity(
         entity = None
         decisions = []
         with get_session() as session:
-            record = session.run(entity_cypher, {"entity_id": entity_id}).single()
+            record = session.run(
+                entity_cypher,
+                {
+                    "entity_id": entity_id,
+                    "entity_labels": sorted(_ALLOWED_ENTITY_TYPES),
+                },
+            ).single()
             if record is None:
                 raise NotFoundError(
                     f"Entity '{entity_id}' not found.",

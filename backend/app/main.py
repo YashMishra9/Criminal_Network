@@ -7,8 +7,10 @@ Task A6: Registers global exception handlers for all six DOC3 §13 error types.
 """
 
 from contextlib import asynccontextmanager
+import os
 
 from fastapi import FastAPI
+from fastapi.middleware.cors import CORSMiddleware
 
 from app.api import (
     analytics,
@@ -24,6 +26,16 @@ from app.contracts.errors import register_exception_handlers
 from app.graph.connection import close_driver
 
 
+def _cors_origins() -> list[str]:
+    raw = os.getenv("CORS_ORIGINS", "")
+    configured = [origin.strip() for origin in raw.split(",") if origin.strip()]
+    defaults = [
+        "http://localhost:3000",
+        "http://127.0.0.1:3000",
+    ]
+    return list(dict.fromkeys([*defaults, *configured]))
+
+
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     """FastAPI lifespan handler — run startup/shutdown logic here."""
@@ -37,6 +49,15 @@ app = FastAPI(
     description="Backend API for Criminal Network Analysis System (DOC3 §12)",
     version="0.1.0",
     lifespan=lifespan,
+)
+
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=_cors_origins(),
+    allow_origin_regex=r"^https?://(localhost|127\.0\.0\.1)(:\d+)?$|^https://[a-zA-Z0-9-]+\.vercel\.app$",
+    allow_credentials=False,
+    allow_methods=["*"],
+    allow_headers=["*"],
 )
 
 # Register all 8 DOC3 §12 router groups prefixed with /api/v1
