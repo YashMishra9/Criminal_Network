@@ -249,3 +249,19 @@ describe("NetworkView — shortest-path highlight", () => {
     expect(highlighted.length).toBe(0);
   });
 });
+
+describe("NetworkView — orphan edge guard", () => {
+  it("omits edges whose source or target entity is missing from entities", async () => {
+    const cytoscape = await import("cytoscape");
+    const spy = vi.mocked(cytoscape.default);
+    spy.mockClear();
+
+    renderNetworkView({ entities: [ENTITIES[0]], relationships: RELATIONSHIPS });
+
+    const callArg = spy.mock.calls[0][0] as unknown as {
+      elements: { data: Record<string, string> }[];
+    };
+    const ids = callArg.elements.map((el) => el.data.id);
+    expect(ids).toEqual(["ent-001"]);
+  });
+});

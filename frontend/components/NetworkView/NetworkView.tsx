@@ -73,6 +73,7 @@ export default function NetworkView({
 
   // Build Cytoscape elements from DOC3 §12.4 shapes
   const buildElements = useCallback((): cytoscape.ElementDefinition[] => {
+    const entityIds = new Set(entities.map((e) => e.entity_id));
     const nodes: cytoscape.ElementDefinition[] = entities.map((e) => ({
       data: {
         id: e.entity_id,
@@ -82,16 +83,21 @@ export default function NetworkView({
       },
     }));
 
-    const edges: cytoscape.ElementDefinition[] = relationships.map((r) => ({
-      data: {
-        id: r.relationship_id,
-        source: r.from_entity_id,
-        target: r.to_entity_id,
-        label: r.relationship_type,
-        relationshipType: r.relationship_type,
-        dataset: r.dataset,
-      },
-    }));
+    // Guard Cytoscape against orphan edges whose endpoint is excluded by active filters.
+    const edges: cytoscape.ElementDefinition[] = relationships
+      .filter(
+        (r) => entityIds.has(r.from_entity_id) && entityIds.has(r.to_entity_id)
+      )
+      .map((r) => ({
+        data: {
+          id: r.relationship_id,
+          source: r.from_entity_id,
+          target: r.to_entity_id,
+          label: r.relationship_type,
+          relationshipType: r.relationship_type,
+          dataset: r.dataset,
+        },
+      }));
 
     return [...nodes, ...edges];
   }, [entities, relationships]);

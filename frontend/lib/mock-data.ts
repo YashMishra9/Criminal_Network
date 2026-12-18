@@ -15,6 +15,7 @@ import type {
   ResolutionDecision,
   Finding,
   AnalyticsResult,
+  ShortestPathResult,
   AskResponse,
   Case,
   Note,
@@ -290,6 +291,90 @@ export const MOCK_ANALYTICS: AnalyticsResult = {
     { entity_id: "ent-007", community_id: "comm-C" },
   ],
 };
+
+// ---------------------------------------------------------------------------
+// ShortestPathResult (§7 / §12.5A)
+// ---------------------------------------------------------------------------
+
+export const MOCK_SHORTEST_PATH: ShortestPathResult = {
+  found: true,
+  path_entity_ids: ["ent-001", "ent-003"],
+  path_relationship_ids: ["rel-001"],
+};
+
+export function computeMockShortestPath(
+  fromId: string,
+  toId: string,
+  dataset = "synthetic_demo",
+  asOf?: string
+): ShortestPathResult {
+  if (!fromId || !toId) {
+    return { found: false, path_entity_ids: [], path_relationship_ids: [] };
+  }
+  if (fromId === toId) {
+    const exists = MOCK_ENTITIES.some(
+      (e) => e.entity_id === fromId && e.dataset === dataset
+    );
+    return {
+      found: exists,
+      path_entity_ids: exists ? [fromId] : [],
+      path_relationship_ids: [],
+    };
+  }
+
+  const eligibleRels = MOCK_RELATIONSHIPS.filter((r) => {
+    if (r.dataset !== dataset) return false;
+    if (!asOf) return true;
+    const validFrom = r.valid_from <= asOf;
+    const validTo = r.valid_to === null || r.valid_to >= asOf;
+    return validFrom && validTo;
+  });
+
+  const adj = new Map<string, { neighbor: string; relId: string }[]>();
+  for (const r of eligibleRels) {
+    if (!adj.has(r.from_entity_id)) adj.set(r.from_entity_id, []);
+    if (!adj.has(r.to_entity_id)) adj.set(r.to_entity_id, []);
+    adj.get(r.from_entity_id)!.push({
+      neighbor: r.to_entity_id,
+      relId: r.relationship_id,
+    });
+    if (r.from_entity_id !== r.to_entity_id) {
+      adj.get(r.to_entity_id)!.push({
+        neighbor: r.from_entity_id,
+        relId: r.relationship_id,
+      });
+    }
+  }
+
+  const queue: { id: string; entityPath: string[]; relPath: string[] }[] = [
+    { id: fromId, entityPath: [fromId], relPath: [] },
+  ];
+  const visited = new Set<string>([fromId]);
+
+  while (queue.length > 0) {
+    const current = queue.shift()!;
+    for (const edge of adj.get(current.id) ?? []) {
+      if (visited.has(edge.neighbor)) continue;
+      const nextEntities = [...current.entityPath, edge.neighbor];
+      const nextRels = [...current.relPath, edge.relId];
+      if (edge.neighbor === toId) {
+        return {
+          found: true,
+          path_entity_ids: nextEntities,
+          path_relationship_ids: nextRels,
+        };
+      }
+      visited.add(edge.neighbor);
+      queue.push({
+        id: edge.neighbor,
+        entityPath: nextEntities,
+        relPath: nextRels,
+      });
+    }
+  }
+
+  return { found: false, path_entity_ids: [], path_relationship_ids: [] };
+}
 
 // ---------------------------------------------------------------------------
 // AskResponse variants (§10) — one fixture per status

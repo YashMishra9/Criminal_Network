@@ -21,6 +21,7 @@ import {
   getGraph,
   getPatterns,
   getAnalytics,
+  getShortestPath,
   searchEntities,
   isMockMode,
 } from "../lib/api-client";
@@ -29,6 +30,7 @@ import type {
   Relationship,
   Finding,
   AnalyticsResult,
+  ShortestPathResult,
 } from "../lib/types";
 import NetworkView from "../components/NetworkView/NetworkView";
 import EntityPanel from "../components/EntityPanel/EntityPanel";
@@ -76,6 +78,13 @@ export default function DashboardPage() {
   const [selectedEntityId, setSelectedEntityId] = useState<string | null>(null);
   const [selectedRelationshipId, setSelectedRelationshipId] = useState<string | null>(null);
 
+  // W2 / E2: shortest-path finder state
+  const [pathFromId, setPathFromId] = useState<string>("");
+  const [pathToId, setPathToId] = useState<string>("");
+  const [shortestPath, setShortestPath] = useState<ShortestPathResult | null>(null);
+  const [pathLoading, setPathLoading] = useState(false);
+  const [pathError, setPathError] = useState<string | null>(null);
+
   /**
    * Fetch graph data (entities + relationships + analytics summary) when
    * either asOf or filters change.  Analytics and Patterns are additionally
@@ -102,9 +111,15 @@ export default function DashboardPage() {
         getAnalytics({ dataset: DATASET, as_of: currentAsOf ?? undefined }),
       ])
         .then(([entities, relationships, patternsData, analyticsData]) => {
+          const visibleEntityIds = new Set(entities.map((e) => e.entity_id));
+          const visibleRelationships = relationships.filter(
+            (r) =>
+              visibleEntityIds.has(r.from_entity_id) &&
+              visibleEntityIds.has(r.to_entity_id)
+          );
           setData({
             entities,
-            relationships,
+            relationships: visibleRelationships,
             findings: patternsData.findings,
             analytics: analyticsData,
           });
@@ -127,6 +142,8 @@ export default function DashboardPage() {
   const handleAsOfChange = useCallback(
     (newAsOf: string | null) => {
       setAsOf(newAsOf);
+      setShortestPath(null);
+      setPathError(null);
       fetchData(newAsOf, filters);
     },
     [fetchData, filters]
@@ -140,10 +157,40 @@ export default function DashboardPage() {
       // visible in the filtered graph (E5.md §11 consistency requirement).
       setSelectedEntityId(null);
       setSelectedRelationshipId(null);
+      setShortestPath(null);
+      setPathError(null);
       fetchData(asOf, newFilters);
     },
     [fetchData, asOf]
   );
+
+  /** W2 / DOC3 §12.5A: Trace shortest path between two selected entities */
+  const handleTraceShortestPath = useCallback(() => {
+    if (!pathFromId || !pathToId) return;
+    setPathLoading(true);
+    setPathError(null);
+    getShortestPath({
+      dataset: DATASET,
+      as_of: asOf ?? undefined,
+      shortest_path_from: pathFromId,
+      shortest_path_to: pathToId,
+    })
+      .then((result) => {
+        setShortestPath(result);
+      })
+      .catch((err: unknown) => {
+        setPathError(
+          err instanceof Error ? err.message : "Failed to compute shortest path"
+        );
+        setShortestPath(null);
+      })
+      .finally(() => setPathLoading(false));
+  }, [pathFromId, pathToId, asOf]);
+
+  const handleClearShortestPath = useCallback(() => {
+    setShortestPath(null);
+    setPathError(null);
+  }, []);
 
   /** E2: Node tap — select entity and clear any prior relationship selection */
   const handleSelectEntity = useCallback((entityId: string) => {
@@ -241,11 +288,86 @@ export default function DashboardPage() {
         aria-label="Network Graph"
         data-testid="network-graph-section"
       >
+        <div
+          className="mb-3 flex flex-wrap items-center gap-2 rounded-lg bg-gray-800 px-3 py-2 text-sm"
+          data-testid="shortest-path-controls"
+        >
+          <span className="font-medium text-gray-200">Shortest Path (W2):</span>
+          <select
+            aria-label="Shortest path source entity"
+            data-testid="shortest-path-from"
+            value={pathFromId}
+            onChange={(e) => setPathFromId(e.target.value)}
+            className="rounded border border-gray-700 bg-gray-900 px-2 py-1 text-gray-100"
+          >
+            <option value="">From entity...</option>
+            {data.entities.map((entity) => (
+              <option key={entity.entity_id} value={entity.entity_id}>
+                {entity.display_name} ({entity.entity_type})
+              </option>
+            ))}
+          </select>
+          <select
+            aria-label="Shortest path target entity"
+            data-testid="shortest-path-to"
+            value={pathToId}
+            onChange={(e) => setPathToId(e.target.value)}
+            className="rounded border border-gray-700 bg-gray-900 px-2 py-1 text-gray-100"
+          >
+            <option value="">To entity...</option>
+            {data.entities.map((entity) => (
+              <option key={entity.entity_id} value={entity.entity_id}>
+                {entity.display_name} ({entity.entity_type})
+              </option>
+            ))}
+          </select>
+          <button
+            type="button"
+            data-testid="trace-shortest-path-button"
+            onClick={handleTraceShortestPath}
+            disabled={!pathFromId || !pathToId || pathLoading}
+            className="rounded bg-blue-600 px-3 py-1 font-medium text-white hover:bg-blue-500 disabled:cursor-not-allowed disabled:opacity-50"
+          >
+            {pathLoading ? "Tracing..." : "Trace Path"}
+          </button>
+          {shortestPath && (
+            <button
+              type="button"
+              data-testid="clear-shortest-path-button"
+              onClick={handleClearShortestPath}
+              className="rounded bg-gray-700 px-2 py-1 text-gray-200 hover:bg-gray-600"
+            >
+              Clear
+            </button>
+          )}
+          {pathError && (
+            <span className="text-red-400" role="alert">
+              {pathError}
+            </span>
+          )}
+          {shortestPath && !pathError && (
+            <span
+              data-testid="shortest-path-status"
+              className="text-xs text-gray-300"
+            >
+              {shortestPath.found
+                ? `Path (${Math.max(0, shortestPath.path_entity_ids.length - 1)} hop(s)): ${shortestPath.path_entity_ids
+                    .map(
+                      (id) =>
+                        data.entities.find((e) => e.entity_id === id)
+                          ?.display_name ?? id
+                    )
+                    .join(" -> ")}`
+                : "No connecting path found between the selected entities."}
+            </span>
+          )}
+        </div>
         <NetworkView
           entities={data.entities}
           relationships={data.relationships}
           entityTypeFilter={entityTypeFilterSet}
           relationshipTypeFilter={relationshipTypeFilterSet}
+          highlightPath={shortestPath?.found ? shortestPath.path_entity_ids : []}
           onSelectEntity={handleSelectEntity}
           onSelectRelationship={handleSelectRelationship}
         />

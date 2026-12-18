@@ -26,6 +26,8 @@ type TapHandler = (evt: { target: unknown }) => void;
 let _cytoscapeTapHandlers: Record<string, TapHandler[]> = {};
 let _cytoscapeInstance: {
   fireTap: (selector: "node" | "edge" | "background", id?: string) => void;
+  getElements: () => { data: Record<string, string>; classes: Set<string> }[];
+  hasClass: (id: string, cls: string) => boolean;
 } | null = null;
 
 vi.mock("cytoscape", () => ({
@@ -49,9 +51,11 @@ vi.mock("cytoscape", () => ({
     const makeCollection = (items: typeof store) => ({
       forEach: (fn: (el: ReturnType<typeof makeEl>) => void) =>
         items.forEach((item) => fn(makeEl(item))),
-      addClass: () => {},
-      removeClass: () => {},
-      remove: vi.fn(),
+      addClass: (c: string) => items.forEach((item) => item.classes.add(c)),
+      removeClass: (c: string) => items.forEach((item) => item.classes.delete(c)),
+      remove: vi.fn(() => {
+        store.length = 0;
+      }),
       unselect: vi.fn(),
       select: vi.fn(),
     });
@@ -66,7 +70,11 @@ vi.mock("cytoscape", () => ({
       elements: vi.fn(() => makeCollection(store)),
       nodes: vi.fn(() => makeCollection(store.filter((e) => !e.data.source))),
       edges: vi.fn(() => makeCollection(store.filter((e) => !!e.data.source))),
-      add: vi.fn(),
+      add: vi.fn((els: { data: Record<string, string> }[]) => {
+        els.forEach((el) =>
+          store.push({ data: el.data, classes: new Set<string>() })
+        );
+      }),
       layout: vi.fn(() => ({ run: vi.fn() })),
       getElementById: vi.fn((id: string) => makeEl(store.find((e) => e.data.id === id) ?? { data: { id }, classes: new Set() })),
       destroy: vi.fn(),
@@ -82,6 +90,9 @@ vi.mock("cytoscape", () => ({
           : cy;
         handlers.forEach((h) => h({ target }));
       },
+      getElements: () => store,
+      hasClass: (id, cls) =>
+        Boolean(store.find((e) => e.data.id === id)?.classes.has(cls)),
     };
 
     return cy;
@@ -94,6 +105,7 @@ import {
   getEntityRelationships,
   getGraph,
   getAnalytics,
+  getShortestPath,
   getPatterns,
   getEvidence,
   ask,
@@ -314,6 +326,36 @@ describe("getAnalytics", () => {
       expect(c).toHaveProperty("betweenness");
       expect(c).toHaveProperty("pagerank");
     }
+  });
+});
+
+// ---------------------------------------------------------------------------
+// §12.5A getShortestPath
+// ---------------------------------------------------------------------------
+
+describe("getShortestPath (§12.5A)", () => {
+  it("finds shortest path through mock network relationships", async () => {
+    const res = await getShortestPath({
+      dataset: "synthetic_demo",
+      shortest_path_from: "ent-003",
+      shortest_path_to: "ent-004",
+    });
+    expect(res.found).toBe(true);
+    expect(res.path_entity_ids).toEqual(["ent-003", "ent-001", "ent-004"]);
+    expect(res.path_relationship_ids).toEqual(["rel-001", "rel-002"]);
+  });
+
+  it("returns found=false with empty arrays when disconnected", async () => {
+    const res = await getShortestPath({
+      dataset: "synthetic_demo",
+      shortest_path_from: "ent-001",
+      shortest_path_to: "ent-002",
+    });
+    expect(res).toEqual({
+      found: false,
+      path_entity_ids: [],
+      path_relationship_ids: [],
+    });
   });
 });
 
@@ -752,5 +794,53 @@ describe("DashboardPage — GAP-1 integration: NetworkView + EntityPanel + CaseW
     await waitFor(() => {
       expect(screen.queryByTestId("entity-panel")).not.toBeInTheDocument();
     });
+  });
+
+  it("search filter intersects relationships so Cytoscape receives no orphan edges", async () => {
+    render(<DashboardPage />);
+    await waitFor(() => screen.getByTestId("network-view"));
+
+    fireEvent.change(screen.getByTestId("filter-search-input"), {
+      target: { value: "Rahul" },
+    });
+
+    await waitFor(() => {
+      const ids = _cytoscapeInstance?.getElements().map((e) => e.data.id) ?? [];
+      expect(ids).toContain("ent-001");
+      // rel-001 points ent-001 -> ent-003; since ent-003 is filtered out, rel-001 must not be passed
+      expect(ids).not.toContain("rel-001");
+      expect(ids).not.toContain("rel-002");
+    });
+  });
+
+  it("traces W2 shortest path between entities and applies path-highlight class", async () => {
+    render(<DashboardPage />);
+    await waitFor(() => screen.getByTestId("shortest-path-from"));
+
+    fireEvent.change(screen.getByTestId("shortest-path-from"), {
+      target: { value: "ent-003" },
+    });
+    fireEvent.change(screen.getByTestId("shortest-path-to"), {
+      target: { value: "ent-004" },
+    });
+    fireEvent.click(screen.getByTestId("trace-shortest-path-button"));
+
+    await waitFor(() => {
+      expect(screen.getByTestId("shortest-path-status")).toHaveTextContent(
+        "Path (2 hop(s))"
+      );
+    });
+
+    for (const id of ["ent-003", "ent-001", "ent-004"]) {
+      expect(_cytoscapeInstance?.hasClass(id, "path-highlight")).toBe(true);
+    }
+
+    fireEvent.click(screen.getByTestId("clear-shortest-path-button"));
+    await waitFor(() => {
+      expect(screen.queryByTestId("shortest-path-status")).not.toBeInTheDocument();
+    });
+    for (const id of ["ent-003", "ent-001", "ent-004"]) {
+      expect(_cytoscapeInstance?.hasClass(id, "path-highlight")).toBe(false);
+    }
   });
 });

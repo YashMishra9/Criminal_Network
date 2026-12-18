@@ -14,6 +14,7 @@
  *   §12.3  getEntityRelationships
  *   §12.4  getGraph
  *   §12.5  getAnalytics
+ *   §12.5A getShortestPath
  *   §12.6  getPatterns
  *   §12.7  getEvidence
  *   §12.8  ask
@@ -30,6 +31,7 @@ import type {
   ResolutionDecision,
   Finding,
   AnalyticsResult,
+  ShortestPathResult,
   AskRequest,
   AskResponse,
   Case,
@@ -48,6 +50,7 @@ import {
   MOCK_RESOLUTION_DECISIONS,
   MOCK_FINDINGS,
   MOCK_ANALYTICS,
+  computeMockShortestPath,
   MOCK_ASK_RESPONSE_OK,
   MOCK_CASE,
   MOCK_NOTES,
@@ -221,6 +224,36 @@ export async function getAnalytics(
   if (params.as_of) qs.set("as_of", params.as_of);
   if (params.algorithms) qs.set("algorithms", params.algorithms);
   return apiFetch(`/analytics?${qs}`);
+}
+
+// ---------------------------------------------------------------------------
+// §12.5A GET /analytics/shortest-path
+// ---------------------------------------------------------------------------
+
+export interface GetShortestPathParams {
+  dataset?: string;
+  as_of?: string;
+  shortest_path_from: string;
+  shortest_path_to: string;
+}
+
+export async function getShortestPath(
+  params: GetShortestPathParams
+): Promise<ShortestPathResult> {
+  if (isMockMode()) {
+    return computeMockShortestPath(
+      params.shortest_path_from,
+      params.shortest_path_to,
+      params.dataset ?? "synthetic_demo",
+      params.as_of
+    );
+  }
+  const qs = new URLSearchParams();
+  if (params.dataset) qs.set("dataset", params.dataset);
+  if (params.as_of) qs.set("as_of", params.as_of);
+  qs.set("shortest_path_from", params.shortest_path_from);
+  qs.set("shortest_path_to", params.shortest_path_to);
+  return apiFetch(`/analytics/shortest-path?${qs}`);
 }
 
 // ---------------------------------------------------------------------------
