@@ -930,3 +930,191 @@ class TestF3EndToEndIntegration:
         assert isinstance(narr_result, NarratorError)
         # Caller can still surface graph_result (NoResult here) to the user
 
+
+class _FakeNeo4jNode:
+    """Minimal stand-in for neo4j.graph.Node without MagicMock ambiguity."""
+
+    def __init__(self, labels, properties: Dict[str, Any]):
+        self.labels = frozenset(labels)
+        self._props = dict(properties)
+
+    def keys(self):
+        return self._props.keys()
+
+    def get(self, key: str, default: Any = None):
+        return self._props.get(key, default)
+
+    def __getitem__(self, key: str):
+        return self._props[key]
+
+    def __iter__(self):
+        return iter(self._props)
+
+    def __contains__(self, key: str):
+        return key in self._props
+
+
+class _FakeNeo4jRelationship:
+    """Minimal stand-in for neo4j.graph.Relationship without MagicMock ambiguity."""
+
+    def __init__(
+        self,
+        rel_type: str,
+        start_node: _FakeNeo4jNode,
+        end_node: _FakeNeo4jNode,
+        properties: Dict[str, Any],
+    ):
+        self.type = rel_type
+        self.start_node = start_node
+        self.end_node = end_node
+        self._props = dict(properties)
+
+    def keys(self):
+        return self._props.keys()
+
+    def get(self, key: str, default: Any = None):
+        return self._props.get(key, default)
+
+    def __getitem__(self, key: str):
+        return self._props[key]
+
+    def __iter__(self):
+        return iter(self._props)
+
+    def __contains__(self, key: str):
+        return key in self._props
+
+
+class _FakeNeo4jPath:
+    """Minimal stand-in for neo4j.graph.Path."""
+
+    def __init__(self, nodes, relationships):
+        self.nodes = tuple(nodes)
+        self.relationships = tuple(relationships)
+
+
+class TestNeo4jNativeGraphObjects:
+    """Verify F3 works with Neo4j Node / Relationship / Path objects and arbitrary aliases."""
+
+    def test_neo4j_nodes_and_relationship_with_arbitrary_aliases_and_attributes_json(self):
+        node_a = _FakeNeo4jNode(
+            labels=["Person"],
+            properties={
+                "entity_id": "ent-rahul",
+                "dataset": "synthetic_demo",
+                "display_name": "Rahul Sharma",
+                "attributes_json": json.dumps({"role": "suspect"}),
+                "resolved_from": ["m-1"],
+                "resolution_method": "exact_match",
+                "created_at": "2024-01-01T00:00:00Z",
+                "updated_at": "2024-01-01T00:00:00Z",
+            },
+        )
+        node_b = _FakeNeo4jNode(
+            labels=["BankAccount"],
+            properties={
+                "entity_id": "ent-acct",
+                "dataset": "synthetic_demo",
+                "display_name": "HDFC-PRIV-1234",
+                "attributes_json": json.dumps({"ifsc": "HDFC0001"}),
+                "resolved_from": ["m-2"],
+                "resolution_method": "exact_match",
+                "created_at": "2024-01-01T00:00:00Z",
+                "updated_at": "2024-01-01T00:00:00Z",
+            },
+        )
+        rel_tx = _FakeNeo4jRelationship(
+            rel_type="OWNS",
+            start_node=node_a,
+            end_node=node_b,
+            properties={
+                "relationship_id": "rel-owns-1",
+                "dataset": "synthetic_demo",
+                "attributes_json": json.dumps({"amount": 50000}),
+                "valid_from": "2024-01-10T00:00:00Z",
+                "valid_to": None,
+                "created_at": "2024-01-10T00:00:00Z",
+                "updated_at": "2024-01-10T00:00:00Z",
+            },
+        )
+
+        # Arbitrary Cypher aliases: a, b, tx (not 'entity'/'rel')
+        mock_rec = {"a": node_a, "tx": rel_tx, "b": node_b}
+        session = MagicMock()
+        session.run.return_value = [mock_rec, mock_rec]
+        ctx = MagicMock()
+        ctx.__enter__ = MagicMock(return_value=session)
+        ctx.__exit__ = MagicMock(return_value=False)
+
+        resolver = _mock_resolver_with(["ev-real-1"])
+        with patch("app.ask.service.get_session", return_value=ctx):
+            executor = QueryExecutor(resolver=resolver)
+            result = executor.execute(VALIDATED_QUERY)
+
+        assert isinstance(result, GraphQueryResult)
+        assert [e.entity_id for e in result.entities] == ["ent-rahul", "ent-acct"]
+        assert result.entities[0].entity_type == "Person"
+        assert result.entities[0].attributes == {"role": "suspect"}
+        assert result.entities[1].entity_type == "BankAccount"
+        assert result.entities[1].attributes == {"ifsc": "HDFC0001"}
+
+        assert len(result.relationships) == 1
+        rel = result.relationships[0]
+        assert rel.relationship_id == "rel-owns-1"
+        assert rel.relationship_type == "OWNS"
+        assert rel.from_entity_id == "ent-rahul"
+        assert rel.to_entity_id == "ent-acct"
+        assert rel.attributes == {"amount": 50000}
+        assert rel.evidence_ids == ["ev-real-1"]
+
+    def test_neo4j_path_under_arbitrary_alias_extracts_path_entities_and_rels(self):
+        node_a = _FakeNeo4jNode(
+            labels=["Person"],
+            properties={
+                "entity_id": "ent-p1",
+                "dataset": "synthetic_demo",
+                "display_name": "Alice",
+                "attributes_json": "{}",
+            },
+        )
+        node_b = _FakeNeo4jNode(
+            labels=["Phone"],
+            properties={
+                "entity_id": "ent-p2",
+                "dataset": "synthetic_demo",
+                "display_name": "+91-9999999999",
+                "attributes_json": "{}",
+            },
+        )
+        rel_call = _FakeNeo4jRelationship(
+            rel_type="CALLED",
+            start_node=node_a,
+            end_node=node_b,
+            properties={
+                "relationship_id": "rel-call-1",
+                "dataset": "synthetic_demo",
+                "valid_from": "2024-01-12T00:00:00Z",
+            },
+        )
+        path_obj = _FakeNeo4jPath(nodes=[node_a, node_b], relationships=[rel_call])
+
+        session = MagicMock()
+        session.run.return_value = [{"p": path_obj}]
+        ctx = MagicMock()
+        ctx.__enter__ = MagicMock(return_value=session)
+        ctx.__exit__ = MagicMock(return_value=False)
+
+        resolver = _mock_resolver_with(["ev-path-1"])
+        with patch("app.ask.service.get_session", return_value=ctx):
+            executor = QueryExecutor(resolver=resolver)
+            result = executor.execute(VALIDATED_QUERY)
+
+        assert isinstance(result, GraphQueryResult)
+        assert result.paths == [
+            {"entity_ids": ["ent-p1", "ent-p2"], "relationship_ids": ["rel-call-1"]}
+        ]
+        assert [e.entity_id for e in result.entities] == ["ent-p1", "ent-p2"]
+        assert len(result.relationships) == 1
+        assert result.relationships[0].evidence_ids == ["ev-path-1"]
+
+

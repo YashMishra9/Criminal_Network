@@ -48,18 +48,20 @@ Resource cleanup:
     with-block exits.
 """
 
+import json
 import logging
-from typing import Any, Dict, List, Literal, Optional, Union
+from typing import Any, Dict, List, Literal, Optional, Set, Union, get_args
 
 from pydantic import BaseModel
 
 from app.ask.validator import ValidatedQuery
-from app.contracts.entity import CanonicalEntity
+from app.contracts.entity import CanonicalEntity, EntityType
 from app.contracts.relationship import Relationship
 from app.evidence.resolver import EvidenceResolver, evidence_resolver as _default_resolver
 from app.graph.connection import get_session
 
 logger = logging.getLogger(__name__)
+_VALID_ENTITY_LABELS = set(get_args(EntityType))
 
 # ---------------------------------------------------------------------------
 # Result types
@@ -117,6 +119,155 @@ ExecutorResult = Union[GraphQueryResult, NoResult, ExecutionError]
 # ---------------------------------------------------------------------------
 
 
+def _parse_attributes(raw: Any) -> Dict[str, Any]:
+    """Return an attributes dict from a dict or JSON-serialized string."""
+    if isinstance(raw, dict):
+        return dict(raw)
+    if isinstance(raw, str) and raw.strip():
+        try:
+            parsed = json.loads(raw)
+            if isinstance(parsed, dict):
+                return parsed
+        except ValueError:
+            pass
+    return {}
+
+
+def _mapping_to_dict(obj: Any) -> Dict[str, Any]:
+    """Convert a dict, Neo4j Entity/Record mapping, or Mock mapping to dict."""
+    if isinstance(obj, dict):
+        return dict(obj)
+    if hasattr(obj, "keys") and callable(obj.keys):
+        try:
+            keys = obj.keys()
+            if hasattr(keys, "__iter__"):
+                return {k: obj.get(k) for k in keys}
+        except Exception:  # noqa: BLE001
+            pass
+    return dict(obj)
+
+
+def _extract_neo4j_labels(obj: Any) -> List[str]:
+    """Extract string labels from a Neo4j Node (ignoring MagicMock attributes)."""
+    labels = getattr(obj, "labels", None)
+    if isinstance(labels, (set, frozenset, list, tuple)):
+        return [lbl for lbl in labels if isinstance(lbl, str) and lbl]
+    return []
+
+
+def _extract_prop_str(obj: Any, prop: str) -> Optional[str]:
+    """Safely extract a non-empty string property from a Neo4j Entity, dict, or Mock."""
+    if obj is None:
+        return None
+    if isinstance(obj, dict):
+        val = obj.get(prop)
+        return str(val) if isinstance(val, str) and val else None
+    get_fn = getattr(obj, "get", None)
+    if callable(get_fn):
+        try:
+            val = get_fn(prop)
+            if isinstance(val, str) and val:
+                return val
+        except Exception:  # noqa: BLE001
+            pass
+    try:
+        if prop in obj:
+            val = obj[prop]
+            if isinstance(val, str) and val:
+                return val
+    except Exception:  # noqa: BLE001
+        pass
+    return None
+
+
+def _is_path_obj(val: Any) -> bool:
+    """Return True if val is a Neo4j Path (or Path-like object with sequence nodes/rels)."""
+    if val is None or isinstance(val, (dict, str, bytes, list, tuple)):
+        return False
+    nodes = getattr(val, "nodes", None)
+    rels = getattr(val, "relationships", None)
+    return isinstance(nodes, (list, tuple)) and isinstance(rels, (list, tuple))
+
+
+def _is_node_obj(key: str, val: Any) -> bool:
+    """Return True if val represents a Neo4j Node or entity mapping."""
+    if val is None or isinstance(val, (str, bytes, int, float, bool, list, tuple)):
+        return False
+    if _is_path_obj(val):
+        return False
+    if _extract_neo4j_labels(val):
+        return True
+    rel_type = getattr(val, "type", None)
+    if isinstance(rel_type, str) and rel_type:
+        return False
+    if isinstance(val, dict) or hasattr(val, "keys"):
+        data = _mapping_to_dict(val)
+        if "relationship_id" in data:
+            return False
+        if "entity_id" in data:
+            return True
+        if key in ("entity", "e", "n"):
+            return True
+    return False
+
+
+def _is_relationship_obj(key: str, val: Any) -> bool:
+    """Return True if val represents a Neo4j Relationship or relationship mapping."""
+    if val is None or isinstance(val, (str, bytes, int, float, bool, list, tuple)):
+        return False
+    if _is_path_obj(val) or _extract_neo4j_labels(val):
+        return False
+    rel_type = getattr(val, "type", None)
+    if isinstance(rel_type, str) and rel_type:
+        return True
+    if isinstance(val, dict) or hasattr(val, "keys"):
+        data = _mapping_to_dict(val)
+        if "relationship_id" in data:
+            return True
+        if key in ("rel", "r", "relationship"):
+            return True
+    return False
+
+
+def _extract_entity_payload(node: Any) -> Dict[str, Any]:
+    """Normalize a Neo4j Node or mapping into a CanonicalEntity-ready dict."""
+    data = _mapping_to_dict(node)
+    if not data.get("entity_type"):
+        labels = _extract_neo4j_labels(node)
+        matched = [lbl for lbl in labels if lbl in _VALID_ENTITY_LABELS]
+        if matched:
+            data["entity_type"] = matched[0]
+        elif labels:
+            data["entity_type"] = labels[0]
+    if "attributes" not in data or data.get("attributes") is None:
+        data["attributes"] = _parse_attributes(data.get("attributes_json"))
+    else:
+        data["attributes"] = _parse_attributes(data.get("attributes"))
+    return data
+
+
+def _extract_relationship_payload(rel: Any) -> Dict[str, Any]:
+    """Normalize a Neo4j Relationship or mapping into a Relationship-ready dict."""
+    data = _mapping_to_dict(rel)
+    if not data.get("relationship_type"):
+        raw_type = getattr(rel, "type", None)
+        if isinstance(raw_type, str) and raw_type:
+            data["relationship_type"] = raw_type
+    if not data.get("from_entity_id"):
+        from_id = _extract_prop_str(getattr(rel, "start_node", None), "entity_id")
+        if from_id:
+            data["from_entity_id"] = from_id
+    if not data.get("to_entity_id"):
+        to_id = _extract_prop_str(getattr(rel, "end_node", None), "entity_id")
+        if to_id:
+            data["to_entity_id"] = to_id
+    if "attributes" not in data or data.get("attributes") is None:
+        data["attributes"] = _parse_attributes(data.get("attributes_json"))
+    else:
+        data["attributes"] = _parse_attributes(data.get("attributes"))
+    return data
+
+
 def _record_to_entity(record: Any) -> Optional[CanonicalEntity]:
     """Convert a Neo4j record or node map to a CanonicalEntity.
 
@@ -124,8 +275,7 @@ def _record_to_entity(record: Any) -> Optional[CanonicalEntity]:
     filter rather than raise.
     """
     try:
-        # Support both Neo4j Node objects (dict-like) and plain dicts
-        data: Dict[str, Any] = dict(record) if not isinstance(record, dict) else record
+        data = _extract_entity_payload(record)
         return CanonicalEntity(
             entity_id=data["entity_id"],
             entity_type=data["entity_type"],
@@ -149,7 +299,7 @@ def _record_to_relationship(record: Any) -> Optional[Relationship]:
     conversion, so the initial list is empty — this is intentional.
     """
     try:
-        data: Dict[str, Any] = dict(record) if not isinstance(record, dict) else record
+        data = _extract_relationship_payload(record)
         return Relationship(
             relationship_id=data["relationship_id"],
             relationship_type=data["relationship_type"],
@@ -302,7 +452,7 @@ class QueryExecutor:
                 message=str(exc),
             )
 
-        if not raw_entities and not raw_relationships:
+        if not raw_entities and not raw_relationships and not paths:
             logger.info("QueryExecutor: query returned no rows.")
             return NoResult()
 
@@ -362,36 +512,72 @@ class QueryExecutor:
                 )
                 records = list(result)  # consume inside the session context
 
-            for record in records:
-                rec_dict = dict(record)
+            seen_entity_ids: Set[str] = set()
+            seen_rel_ids: Set[str] = set()
 
-                # Support queries that return nodes bound to 'entity'/'e'/'n'
-                for key in ("entity", "e", "n"):
-                    if key in rec_dict and rec_dict[key] is not None:
-                        node = rec_dict[key]
-                        entity_rows.append(
-                            {k: node.get(k) for k in node.keys()} if hasattr(node, "keys") else node
-                        )
-                        break
+            def _add_entity(val: Any) -> None:
+                payload = _extract_entity_payload(val)
+                eid = payload.get("entity_id")
+                if isinstance(eid, str) and eid:
+                    if eid in seen_entity_ids:
+                        return
+                    seen_entity_ids.add(eid)
+                entity_rows.append(payload)
 
-                # Support queries that return relationships bound to 'rel'/'r'
-                for key in ("rel", "r", "relationship"):
-                    if key in rec_dict and rec_dict[key] is not None:
-                        rel = rec_dict[key]
-                        rel_rows.append(
-                            {k: rel.get(k) for k in rel.keys()} if hasattr(rel, "keys") else rel
-                        )
-                        break
+            def _add_relationship(val: Any) -> None:
+                payload = _extract_relationship_payload(val)
+                rid = payload.get("relationship_id")
+                if isinstance(rid, str) and rid:
+                    if rid in seen_rel_ids:
+                        return
+                    seen_rel_ids.add(rid)
+                rel_rows.append(payload)
 
-                # Support path objects
-                if "path" in rec_dict and rec_dict["path"] is not None:
-                    path_obj = rec_dict["path"]
+            def _extract_value(key: str, val: Any) -> None:
+                if val is None:
+                    return
+                if _is_path_obj(val) or (key == "path" and val is not None):
                     try:
-                        entity_ids = [str(n["entity_id"]) for n in path_obj.nodes if "entity_id" in n]
-                        rel_ids = [str(r["relationship_id"]) for r in path_obj.relationships if "relationship_id" in r]
+                        nodes = list(getattr(val, "nodes", []) or [])
+                        rels = list(getattr(val, "relationships", []) or [])
+                        entity_ids = [
+                            eid
+                            for eid in (_extract_prop_str(n, "entity_id") for n in nodes)
+                            if eid is not None
+                        ]
+                        rel_ids = [
+                            rid
+                            for rid in (_extract_prop_str(r, "relationship_id") for r in rels)
+                            if rid is not None
+                        ]
                         path_rows.append({"entity_ids": entity_ids, "relationship_ids": rel_ids})
+                        for n in nodes:
+                            if _is_node_obj("", n):
+                                payload = _extract_entity_payload(n)
+                                if payload.get("dataset") and payload.get("entity_type"):
+                                    _add_entity(n)
+                        for r in rels:
+                            if _is_relationship_obj("", r):
+                                payload = _extract_relationship_payload(r)
+                                if payload.get("dataset") and payload.get("relationship_type"):
+                                    _add_relationship(r)
                     except Exception:  # noqa: BLE001
                         pass  # malformed path — skip silently
+                    return
+                if _is_node_obj(key, val):
+                    _add_entity(val)
+                    return
+                if _is_relationship_obj(key, val):
+                    _add_relationship(val)
+                    return
+                if isinstance(val, (list, tuple)):
+                    for item in val:
+                        _extract_value("", item)
+
+            for record in records:
+                rec_dict = dict(record)
+                for key, val in rec_dict.items():
+                    _extract_value(key, val)
 
         except (neo4j_exc.ServiceUnavailable, neo4j_exc.AuthError) as exc:
             logger.error("QueryExecutor: Neo4j unavailable — %s", exc)
