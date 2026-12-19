@@ -438,6 +438,21 @@ def _check_rule_3(cypher: str) -> Optional[ValidationFailed]:
     return None
 
 
+def _check_required_read_clauses(cypher: str) -> Optional[ValidationFailed]:
+    """Ensure non-empty Cypher contains read-only MATCH and RETURN clauses."""
+    if not re.search(r"\bMATCH\b", cypher, re.IGNORECASE) or not re.search(
+        r"\bRETURN\b", cypher, re.IGNORECASE
+    ):
+        return ValidationFailed(
+            rule=3,
+            reason=(
+                "Query must contain valid read-only MATCH and RETURN clauses "
+                "(DOC3 §10 rule 3)."
+            ),
+        )
+    return None
+
+
 def _check_rule_4(cypher: str) -> Optional[ValidationFailed]:
     """Rule 4 — Only node labels / relationship types defined in DOC3 §6."""
     # Check node labels extracted from node patterns — (var:Label) only
@@ -621,6 +636,10 @@ class CypherValidator:
         if failure:
             logger.warning("Validation Rule 1 failed: %s", failure.reason)
             return failure
+
+        # Rule 3 structural guard — must actually be a MATCH ... RETURN query
+        failure = _check_required_read_clauses(cypher)
+        if failure:
             logger.warning("Validation Rule 3 failed: %s", failure.reason)
             return failure
 

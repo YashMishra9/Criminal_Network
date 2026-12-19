@@ -613,3 +613,16 @@ class TestEdgeCases:
         vf = _assert_failed(_validate(cypher))
         assert vf.rule == 1  # CREATE caught first
 
+    @pytest.mark.parametrize(
+        "non_cypher",
+        [
+            "[mock response] prompt received (1903 chars)",
+            "Sorry, I cannot translate that question.",
+            "MATCH (p:Person {dataset: $dataset})",  # missing RETURN
+        ],
+    )
+    def test_rejects_non_cypher_or_missing_match_return(self, non_cypher):
+        """Prose or incomplete clauses must fail Rule 3 instead of hitting Neo4j."""
+        vf = _assert_failed(_validate(non_cypher))
+        assert vf.rule == 3
+

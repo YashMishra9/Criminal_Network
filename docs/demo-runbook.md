@@ -22,7 +22,7 @@ Frontend (`frontend/.env.local` or shell environment):
 
 ```powershell
 $env:NEXT_PUBLIC_MOCK_MODE = "false" # Connect UI to FastAPI backend (use "true" only for static UI mock preview)
-$env:NEXT_PUBLIC_API_URL = "http://localhost:8000/api/v1"
+$env:NEXT_PUBLIC_API_BASE_URL = "http://localhost:8000/api/v1"
 ```
 
 ---

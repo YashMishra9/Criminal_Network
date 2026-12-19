@@ -16,6 +16,7 @@ LLMResult union (DOC3 §14):
 """
 
 import logging
+import re
 import time
 from typing import Any, Dict, Literal, Optional, Protocol, Union
 
@@ -71,15 +72,83 @@ class _LLMProvider(Protocol):
 # Built-in providers
 # ---------------------------------------------------------------------------
 
+_MOCK_STOPWORDS = frozenset({
+    "who", "what", "when", "where", "which", "whom", "whose", "how", "why",
+    "does", "did", "are", "was", "were", "has", "have", "had", "the", "and",
+    "for", "with", "from", "into", "between", "about", "show", "find", "list",
+    "tell", "give", "get", "all", "any", "that", "this", "there", "their",
+    "they", "connected", "linked", "related", "network", "graph", "entities",
+    "entity", "relationships", "relationship", "path", "paths", "evidence",
+})
+_DOMAIN_REL_TYPES = (
+    "CALLED|OWNS|USED|TRANSFERRED|VISITED|MET|WORKS_FOR|ASSOCIATED_WITH|PART_OF"
+)
+
+
 class _MockProvider:
     """Offline provider used for local/test runs (LLM_PROVIDER='mock').
 
-    Returns a predictable, deterministic response so tests don't need a real API.
+    Returns schema-constrained read-only Cypher for F1 generation contexts,
+    strictly query_result-grounded text for F3 narration contexts, and a
+    deterministic mock string for generic calls.
     """
 
     def call(self, prompt: str, context: Any, timeout_ms: int) -> str:
         logger.debug("MockProvider.call (prompt_len=%d)", len(prompt))
+        if isinstance(context, dict):
+            if "schema" in context and "dataset" in context:
+                return self._generate_offline_cypher(prompt, context.get("as_of"))
+            if "query_result" in context:
+                return self._narrate_offline_result(context["query_result"])
         return f"[mock response] prompt received ({len(prompt)} chars)"
+
+    def _generate_offline_cypher(self, prompt: str, as_of: Any) -> str:
+        match = re.search(r"Investigator's question:\s*(.+)$", prompt, re.DOTALL)
+        question = match.group(1).strip() if match else prompt
+        raw_tokens = re.findall(r"[A-Za-z0-9][A-Za-z0-9_-]{2,}", question)
+        terms: list[str] = []
+        for token in raw_tokens:
+            clean = re.sub(r"[^a-z0-9_-]", "", token.lower())
+            if len(clean) >= 3 and clean not in _MOCK_STOPWORDS and clean not in terms:
+                terms.append(clean)
+            if len(terms) >= 2:
+                break
+
+        where_parts: list[str] = []
+        if terms:
+            name_preds = " OR ".join(
+                f"toLower(coalesce(a.display_name, '')) CONTAINS '{term}'"
+                for term in terms
+            )
+            where_parts.append(f"({name_preds})")
+        if as_of:
+            where_parts.append(
+                "r.valid_from <= $as_of AND (r.valid_to IS NULL OR r.valid_to >= $as_of)"
+            )
+        where_clause = f"WHERE {' AND '.join(where_parts)}\n" if where_parts else ""
+        return (
+            f"MATCH (a {{dataset: $dataset}})-[r:{_DOMAIN_REL_TYPES}]-(b {{dataset: $dataset}})\n"
+            f"{where_clause}"
+            "RETURN a, r, b\n"
+            "LIMIT 25"
+        )
+
+    def _narrate_offline_result(self, query_result: Any) -> str:
+        if not isinstance(query_result, dict):
+            return "[mock response] empty query result."
+        entities = list(query_result.get("entities") or [])
+        relationships = list(query_result.get("relationships") or [])
+        lines = [
+            f"Offline grounded summary from graph query: {len(entities)} entity(ies) "
+            f"and {len(relationships)} evidenced relationship(s)."
+        ]
+        if entities:
+            lines.append("Entities:")
+            lines.extend(entities[:5])
+        if relationships:
+            lines.append("Relationships:")
+            lines.extend(relationships[:5])
+        return "\n".join(lines)
 
 
 class _OpenAIProvider:

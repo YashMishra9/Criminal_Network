@@ -181,6 +181,38 @@ def test_mock_provider_returns_ok():
     assert len(text) > 0
 
 
+def test_mock_provider_generates_dataset_scoped_cypher_for_ask_context():
+    """When given F1 ask context, _MockProvider emits read-only dataset-scoped Cypher."""
+    mp = _MockProvider()
+    cypher = mp.call(
+        "Investigator's question:\n  Who is Rahul Sharma?",
+        {"schema": "DOC3", "dataset": "synthetic_demo", "as_of": None},
+        5000,
+    )
+    assert "MATCH" in cypher
+    assert "RETURN" in cypher
+    assert "$dataset" in cypher
+    assert "rahul" in cypher.lower()
+
+
+def test_mock_provider_narrates_only_from_query_result_context():
+    """When given F3 narration context, _MockProvider grounds output in query_result."""
+    mp = _MockProvider()
+    text = mp.call(
+        "Investigator's question: Who is Rahul Sharma?",
+        {
+            "query_result": {
+                "entities": ["  - [Person] Rahul Sharma (id=ent-1)"],
+                "relationships": ["  - ent-1 --[CALLED]--> ent-2"],
+                "paths": [],
+            }
+        },
+        5000,
+    )
+    assert "Rahul Sharma" in text
+    assert "CALLED" in text
+
+
 def test_llm_client_uses_mock_provider_by_default_in_dev(monkeypatch):
     """With LLM_PROVIDER='mock' in Config, LLMClient resolves to _MockProvider."""
     import os
