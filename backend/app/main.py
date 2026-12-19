@@ -22,8 +22,9 @@ from app.api import (
     ingestion,
     patterns,
 )
-from app.contracts.errors import register_exception_handlers
-from app.graph.connection import close_driver
+from app.config import get_config
+from app.contracts.errors import GraphUnavailableError, register_exception_handlers
+from app.graph.connection import close_driver, health_check
 
 
 def _cors_origins() -> list[str]:
@@ -72,3 +73,17 @@ app.include_router(ingestion.router, prefix="/api/v1")
 
 # Register all six DOC3 §13 error type handlers (A6)
 register_exception_handlers(app)
+
+
+@app.get("/api/v1/health")
+def api_health() -> dict[str, object]:
+    """Check API readiness and Neo4j connectivity (DOC4 Track A DoD)."""
+    if not health_check():
+        raise GraphUnavailableError("Neo4j graph is unavailable. Try again later.")
+    cfg = get_config()
+    return {
+        "status": "ok",
+        "neo4j": "connected",
+        "dataset": cfg.DEFAULT_DATASET,
+        "live_adapter_enabled": cfg.LIVE_ADAPTER_ENABLED,
+    }

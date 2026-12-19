@@ -209,8 +209,62 @@ class _GeminiProvider:
         genai.configure(api_key=self._api_key)
         model = genai.GenerativeModel(self._model)
         full_prompt = f"{context}\n\n{prompt}" if context else prompt
-        response = model.generate_content(full_prompt)
-        return response.text or ""
+        try:
+            response = model.generate_content(
+                full_prompt,
+                request_options={"timeout": timeout_ms / 1000},
+            )
+            return response.text or ""
+        except Exception as exc:
+            exc_name = type(exc).__name__.lower()
+            if "timeout" in exc_name or "deadline" in exc_name:
+                raise TimeoutError(str(exc)) from exc
+            if "ratelimit" in exc_name or "resourceexhausted" in exc_name:
+                raise _RateLimitError(str(exc)) from exc
+            raise
+
+
+class _AnthropicProvider:
+    """Anthropic provider — resolved from config when LLM_PROVIDER='anthropic'.
+
+    Imports anthropic lazily so it is not a hard dependency for offline runs.
+    """
+
+    def __init__(
+        self, api_key: str, model: str = "claude-3-5-haiku-latest"
+    ) -> None:
+        self._api_key = api_key
+        self._model = model
+
+    def call(self, prompt: str, context: Any, timeout_ms: int) -> str:
+        try:
+            import anthropic  # lazy import — optional dependency
+        except ImportError as exc:
+            raise RuntimeError(
+                "anthropic package is not installed. "
+                "Run: pip install anthropic"
+            ) from exc
+
+        client = anthropic.Anthropic(
+            api_key=self._api_key, timeout=timeout_ms / 1000
+        )
+        try:
+            message = client.messages.create(
+                model=self._model,
+                max_tokens=1024,
+                system=str(context),
+                messages=[{"role": "user", "content": prompt}],
+            )
+            parts = [
+                getattr(block, "text", "")
+                for block in getattr(message, "content", [])
+                if getattr(block, "text", None)
+            ]
+            return "\n".join(parts)
+        except anthropic.RateLimitError as exc:
+            raise _RateLimitError(str(exc)) from exc
+        except anthropic.APITimeoutError as exc:
+            raise TimeoutError(str(exc)) from exc
 
 
 # Sentinel for rate-limit errors (avoids provider-specific exception types leaking out)
@@ -244,9 +298,14 @@ def _load_provider() -> _LLMProvider:
             raise ValueError("LLM_API_KEY must be set when LLM_PROVIDER='gemini'")
         return _GeminiProvider(api_key=cfg.LLM_API_KEY)
 
+    if provider_name == "anthropic":
+        if not cfg.LLM_API_KEY:
+            raise ValueError("LLM_API_KEY must be set when LLM_PROVIDER='anthropic'")
+        return _AnthropicProvider(api_key=cfg.LLM_API_KEY)
+
     raise ValueError(
         f"Unknown LLM_PROVIDER '{cfg.LLM_PROVIDER}'. "
-        "Supported values: 'mock', 'openai', 'gemini'."
+        "Supported values: 'mock', 'openai', 'gemini', 'anthropic'."
     )
 
 

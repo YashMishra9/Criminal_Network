@@ -70,3 +70,26 @@ def test_cors_allows_frontend_origin():
         vercel_resp.headers.get("access-control-allow-origin")
         == "https://criminal-network-demo.vercel.app"
     )
+
+
+def test_health_endpoint_returns_200_when_neo4j_connected(monkeypatch):
+    """GET /api/v1/health succeeds when Neo4j connectivity check passes."""
+    from app import main as app_main
+
+    monkeypatch.setattr(app_main, "health_check", lambda: True)
+    response = client.get("/api/v1/health")
+    assert response.status_code == 200
+    payload = response.json()
+    assert payload["status"] == "ok"
+    assert payload["neo4j"] == "connected"
+    assert payload["live_adapter_enabled"] is False
+
+
+def test_health_endpoint_returns_503_when_neo4j_unavailable(monkeypatch):
+    """GET /api/v1/health returns DOC3 §13 graph_unavailable when Neo4j is down."""
+    from app import main as app_main
+
+    monkeypatch.setattr(app_main, "health_check", lambda: False)
+    response = client.get("/api/v1/health")
+    assert response.status_code == 503
+    assert response.json()["error"]["type"] == "graph_unavailable"

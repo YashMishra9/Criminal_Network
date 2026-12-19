@@ -1,5 +1,6 @@
 """Ingestion and adapter-status API (DOC3 §12.10)."""
 
+import logging
 from functools import lru_cache
 from typing import Any, Optional
 
@@ -14,7 +15,28 @@ from app.ingestion.live_public_adapter import LivePublicAdapter
 from app.ingestion.orchestrator import IngestionOrchestrator
 from app.ingestion.synthetic_adapter import SyntheticAdapter
 
+logger = logging.getLogger(__name__)
 router = APIRouter(prefix="/ingestion", tags=["ingestion"])
+
+_STANDALONE_ADAPTER_DEFAULTS: list[dict[str, Any]] = [
+    {
+        "adapter_id": "synthetic_v1",
+        "source_type": "synthetic",
+        "dataset": "synthetic_demo",
+        "mode": "batch",
+        "enabled": True,
+        "poll_interval_seconds": None,
+    },
+    {
+        "adapter_id": "rss_public_v1",
+        "source_type": "rss",
+        "dataset": "live_public",
+        "mode": "poll",
+        "enabled": False,
+        "poll_interval_seconds": 300,
+        "feed_url": "https://feeds.bbci.co.uk/news/world/rss.xml",
+    },
+]
 
 
 class _IngestionRuntime:
@@ -160,7 +182,14 @@ def _configured_adapter(entry: dict[str, Any]) -> SourceAdapter:
 def _get_ingestion_runtime() -> _IngestionRuntime:
     """Create the process-local adapter runtime and B5 extraction handoff."""
     config = get_config()
-    entries = load_adapters_config()
+    try:
+        entries = load_adapters_config()
+    except FileNotFoundError:
+        logger.warning(
+            "config/adapters.yaml not found (standalone backend context); "
+            "using default adapter descriptor definitions."
+        )
+        entries = [dict(entry) for entry in _STANDALONE_ADAPTER_DEFAULTS]
     adapter_ids = [entry["adapter_id"] for entry in entries]
     if len(adapter_ids) != len(set(adapter_ids)):
         raise ValueError("Adapter configuration contains duplicate adapter IDs.")

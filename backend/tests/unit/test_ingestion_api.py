@@ -341,3 +341,27 @@ def test_synthetic_adapter_failure_uses_standard_error_envelope(monkeypatch):
 
     assert response.status_code == 500
     assert response.json()["error"]["type"] == "internal_error"
+
+
+def test_runtime_factory_uses_standalone_defaults_when_adapters_yaml_missing(monkeypatch):
+    """Standalone Docker context without config/adapters.yaml falls back safely."""
+    ingestion_api._get_ingestion_runtime.cache_clear()
+    monkeypatch.setattr(
+        ingestion_api,
+        "get_config",
+        lambda: SimpleNamespace(LIVE_ADAPTER_ENABLED=False),
+    )
+
+    def _missing_yaml():
+        raise FileNotFoundError("config/adapters.yaml missing")
+
+    monkeypatch.setattr(ingestion_api, "load_adapters_config", _missing_yaml)
+    try:
+        runtime = ingestion_api._get_ingestion_runtime()
+        descriptors = runtime.descriptors()
+    finally:
+        ingestion_api._get_ingestion_runtime.cache_clear()
+
+    assert [d.adapter_id for d in descriptors] == ["synthetic_v1", "rss_public_v1"]
+    assert descriptors[0].enabled is True
+    assert descriptors[1].enabled is False

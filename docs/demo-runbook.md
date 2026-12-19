@@ -12,7 +12,7 @@ Backend (`backend/.env` or shell environment):
 
 ```powershell
 $env:LIVE_ADAPTER_ENABLED = "false"
-$env:LLM_PROVIDER = "mock"           # Or "anthropic" with ANTHROPIC_API_KEY for live LLM narration
+$env:LLM_PROVIDER = "mock"           # Or "openai" / "gemini" / "anthropic" with LLM_API_KEY for live LLM narration
 $env:NEO4J_URI = "bolt://localhost:7687"
 $env:NEO4J_USER = "neo4j"
 $env:NEO4J_PASSWORD = "your_password"

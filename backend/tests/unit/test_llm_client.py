@@ -248,3 +248,116 @@ def test_llm_result_unavailable_shapes():
         r = LLMResultUnavailable(reason=reason)
         assert r.status == "unavailable"
         assert r.reason == reason
+
+
+def test_load_provider_anthropic_requires_api_key(monkeypatch):
+    """LLM_PROVIDER='anthropic' fails loudly without LLM_API_KEY."""
+    from app.config import get_config
+    from app.llm.client import _load_provider
+
+    monkeypatch.setenv("LLM_PROVIDER", "anthropic")
+    monkeypatch.delenv("LLM_API_KEY", raising=False)
+    get_config.cache_clear()
+    try:
+        with pytest.raises(ValueError, match="LLM_API_KEY"):
+            _load_provider()
+    finally:
+        get_config.cache_clear()
+
+
+def test_anthropic_provider_success_timeout_retry_and_rate_limit(monkeypatch):
+    """_AnthropicProvider resolves from config, forwards timeout, and maps errors."""
+    import sys
+    from types import SimpleNamespace
+    from app.config import get_config
+
+    class FakeTimeoutError(Exception):
+        pass
+
+    class FakeRateLimitError(Exception):
+        pass
+
+    calls = []
+
+    class FakeAnthropicClient:
+        def __init__(self, api_key, timeout):
+            self.api_key = api_key
+            self.timeout = timeout
+            self.messages = self
+
+        def create(self, **kwargs):
+            calls.append((self.api_key, self.timeout, kwargs))
+            mode = len(calls)
+            if mode == 1:
+                raise FakeTimeoutError("timed out once")
+            if mode == 2:
+                return SimpleNamespace(content=[SimpleNamespace(text="Claude grounded reply")])
+            raise FakeRateLimitError("429")
+
+    fake_mod = SimpleNamespace(
+        Anthropic=FakeAnthropicClient,
+        APITimeoutError=FakeTimeoutError,
+        RateLimitError=FakeRateLimitError,
+    )
+    monkeypatch.setitem(sys.modules, "anthropic", fake_mod)
+    monkeypatch.setenv("LLM_PROVIDER", "anthropic")
+    monkeypatch.setenv("LLM_API_KEY", "sk-ant-test")
+    get_config.cache_clear()
+    try:
+        client = LLMClient()
+        res_ok = client.generate("Question", {"query_result": {}}, options={"timeout_ms": 4000})
+        assert isinstance(res_ok, LLMResultOk)
+        assert res_ok.text == "Claude grounded reply"
+        assert calls[0][1] == 4.0
+        assert len(calls) == 2
+
+        res_rl = client.generate("Question", {"query_result": {}})
+        assert isinstance(res_rl, LLMResultUnavailable)
+        assert res_rl.reason == "rate_limited"
+    finally:
+        get_config.cache_clear()
+
+
+def test_gemini_provider_timeout_forwarding_and_rate_limit(monkeypatch):
+    """_GeminiProvider forwards timeout via request_options and maps rate limits."""
+    import sys
+    from types import SimpleNamespace
+    from app.config import get_config
+
+    class ResourceExhausted(Exception):
+        pass
+
+    captured = []
+
+    class FakeGenerativeModel:
+        def __init__(self, model_name):
+            self.model_name = model_name
+
+        def generate_content(self, prompt, request_options=None):
+            captured.append((self.model_name, prompt, request_options))
+            if len(captured) == 1:
+                return SimpleNamespace(text="Gemini reply")
+            raise ResourceExhausted("quota exceeded")
+
+    fake_genai = SimpleNamespace(
+        configure=lambda api_key: None,
+        GenerativeModel=FakeGenerativeModel,
+    )
+    fake_google = SimpleNamespace(generativeai=fake_genai)
+    monkeypatch.setitem(sys.modules, "google", fake_google)
+    monkeypatch.setitem(sys.modules, "google.generativeai", fake_genai)
+    monkeypatch.setenv("LLM_PROVIDER", "gemini")
+    monkeypatch.setenv("LLM_API_KEY", "gm-test-key")
+    get_config.cache_clear()
+    try:
+        client = LLMClient()
+        res_ok = client.generate("Prompt", {"schema": "DOC3"}, options={"timeout_ms": 6000})
+        assert isinstance(res_ok, LLMResultOk)
+        assert res_ok.text == "Gemini reply"
+        assert captured[0][2] == {"timeout": 6.0}
+
+        res_rl = client.generate("Prompt", {"schema": "DOC3"})
+        assert isinstance(res_rl, LLMResultUnavailable)
+        assert res_rl.reason == "rate_limited"
+    finally:
+        get_config.cache_clear()
