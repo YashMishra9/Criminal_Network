@@ -669,4 +669,41 @@ describe("CaseWorkspace — dataset_isolation_violation (AC2, DOC3 Invariant 11)
     });
     expect(screen.getByTestId("create-case-form")).toBeInTheDocument();
   });
+
+  it("opens an existing case by ID and renders attached evidence", async () => {
+    vi.mocked(apiClient.getCase).mockResolvedValue(POPULATED_CASE_DETAIL);
+    render(<CaseWorkspace dataset="synthetic_demo" />);
+    fireEvent.change(screen.getByTestId("open-case-id-input"), {
+      target: { value: "case-001" },
+    });
+    fireEvent.click(screen.getByTestId("open-case-button"));
+    await waitFor(() => {
+      expect(screen.getByTestId("active-case-view")).toBeInTheDocument();
+      expect(screen.getByTestId("case-evidence-list")).toBeInTheDocument();
+      expect(screen.getByTestId("case-evidence-item")).toHaveTextContent("FIR");
+    });
+  });
+
+  it("renders dataset name inside isolation violation banner", async () => {
+    const isolationError = Object.assign(
+      new Error("Dataset isolation violation"),
+      {
+        errorBody: {
+          error: {
+            type: "dataset_isolation_violation",
+            message: "Entity belongs to live_public.",
+          },
+        },
+      }
+    );
+    setupEmptyCase();
+    vi.mocked(apiClient.addCaseEntity).mockRejectedValueOnce(isolationError);
+    await renderAndCreate({ selectedEntityId: "ent-live-001" });
+    fireEvent.click(screen.getByTestId("add-entity-button"));
+    await waitFor(() => {
+      expect(
+        screen.getByTestId("case-isolation-violation-banner")
+      ).toHaveTextContent("synthetic_demo");
+    });
+  });
 });

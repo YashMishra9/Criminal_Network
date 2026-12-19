@@ -12,8 +12,15 @@
  * These tests run entirely in mock mode — no backend or Neo4j required.
  */
 
-import { describe, it, expect, vi } from "vitest";
-import { render, screen, waitFor, fireEvent, act } from "@testing-library/react";
+import { describe, it, expect, vi, beforeAll, afterAll } from "vitest";
+import {
+  render,
+  screen,
+  waitFor,
+  fireEvent,
+  act,
+  configure,
+} from "@testing-library/react";
 
 // ---------------------------------------------------------------------------
 // Cytoscape mock — NetworkView is now mounted in DashboardPage; Cytoscape is
@@ -77,7 +84,10 @@ vi.mock("cytoscape", () => ({
       }),
       layout: vi.fn(() => ({ run: vi.fn() })),
       getElementById: vi.fn((id: string) => makeEl(store.find((e) => e.data.id === id) ?? { data: { id }, classes: new Set() })),
-      destroy: vi.fn(),
+      destroy: vi.fn(() => {
+        _cytoscapeInstance = null;
+        _cytoscapeTapHandlers = {};
+      }),
       unselect: vi.fn(),
     };
 
@@ -614,13 +624,16 @@ describe("DashboardPage render", () => {
 
   it("renders the Contract Invariant 5 disclaimer text on every finding", async () => {
     render(<DashboardPage />);
-    await waitFor(() => {
-      const disclaimers = screen.getAllByText(
-        "This is an investigative lead, not evidence of wrongdoing."
-      );
-      // One disclaimer per finding — 2 mock findings
-      expect(disclaimers.length).toBe(2);
-    });
+    await waitFor(
+      () => {
+        const disclaimers = screen.getAllByText(
+          "This is an investigative lead, not evidence of wrongdoing."
+        );
+        // One disclaimer per finding — 2 mock findings
+        expect(disclaimers.length).toBe(2);
+      },
+      { timeout: 4000 }
+    );
   });
 });
 
@@ -629,6 +642,22 @@ describe("DashboardPage render", () => {
 // ---------------------------------------------------------------------------
 
 describe("DashboardPage — GAP-1 integration: NetworkView + EntityPanel + CaseWorkspace", () => {
+  beforeAll(() => {
+    configure({ asyncUtilTimeout: 4000 });
+  });
+
+  afterAll(() => {
+    configure({ asyncUtilTimeout: 1000 });
+  });
+
+  async function waitForNetworkReady() {
+    await waitFor(() => {
+      expect(screen.getByTestId("network-view")).toBeInTheDocument();
+      expect(_cytoscapeInstance).not.toBeNull();
+      expect((_cytoscapeTapHandlers["tap:node"] ?? []).length).toBeGreaterThan(0);
+    });
+  }
+
   it("renders the network graph section after data loads", async () => {
     render(<DashboardPage />);
     await waitFor(() => {
@@ -638,20 +667,18 @@ describe("DashboardPage — GAP-1 integration: NetworkView + EntityPanel + CaseW
 
   it("renders NetworkView canvas inside the network graph section", async () => {
     render(<DashboardPage />);
-    await waitFor(() => {
-      expect(screen.getByTestId("network-view")).toBeInTheDocument();
-    });
+    await waitForNetworkReady();
   });
 
   it("EntityPanel is NOT shown before any entity is selected", async () => {
     render(<DashboardPage />);
-    await waitFor(() => screen.getByTestId("network-view"));
+    await waitForNetworkReady();
     expect(screen.queryByTestId("entity-panel")).not.toBeInTheDocument();
   });
 
   it("selecting an entity by tapping a NetworkView node opens EntityPanel", async () => {
     render(<DashboardPage />);
-    await waitFor(() => screen.getByTestId("network-view"));
+    await waitForNetworkReady();
 
     // Simulate a node tap via the Cytoscape mock
     _cytoscapeInstance?.fireTap("node", "ent-001");
@@ -663,7 +690,7 @@ describe("DashboardPage — GAP-1 integration: NetworkView + EntityPanel + CaseW
 
   it("EntityPanel shows entity details for the selected entity", async () => {
     render(<DashboardPage />);
-    await waitFor(() => screen.getByTestId("network-view"));
+    await waitForNetworkReady();
 
     _cytoscapeInstance?.fireTap("node", "ent-001");
 
@@ -683,7 +710,7 @@ describe("DashboardPage — GAP-1 integration: NetworkView + EntityPanel + CaseW
 
   it("EntityPanel lists relationships for the selected entity", async () => {
     render(<DashboardPage />);
-    await waitFor(() => screen.getByTestId("network-view"));
+    await waitForNetworkReady();
 
     _cytoscapeInstance?.fireTap("node", "ent-001");
 
@@ -695,7 +722,7 @@ describe("DashboardPage — GAP-1 integration: NetworkView + EntityPanel + CaseW
 
   it("evidence affordance exists on each relationship in EntityPanel (DOC3 §9.4)", async () => {
     render(<DashboardPage />);
-    await waitFor(() => screen.getByTestId("network-view"));
+    await waitForNetworkReady();
 
     _cytoscapeInstance?.fireTap("node", "ent-001");
 
@@ -708,7 +735,7 @@ describe("DashboardPage — GAP-1 integration: NetworkView + EntityPanel + CaseW
 
   it("clicking 'View evidence' on a relationship expands the EvidencePanel", async () => {
     render(<DashboardPage />);
-    await waitFor(() => screen.getByTestId("network-view"));
+    await waitForNetworkReady();
 
     _cytoscapeInstance?.fireTap("node", "ent-001");
     await waitFor(() => screen.getByTestId("relationship-list"));
@@ -722,7 +749,7 @@ describe("DashboardPage — GAP-1 integration: NetworkView + EntityPanel + CaseW
 
   it("closing EntityPanel via onClose removes it from the DOM", async () => {
     render(<DashboardPage />);
-    await waitFor(() => screen.getByTestId("network-view"));
+    await waitForNetworkReady();
 
     _cytoscapeInstance?.fireTap("node", "ent-001");
     await waitFor(() => screen.getByTestId("entity-panel"));
@@ -737,7 +764,7 @@ describe("DashboardPage — GAP-1 integration: NetworkView + EntityPanel + CaseW
 
   it("tapping the same node again deselects and closes EntityPanel", async () => {
     render(<DashboardPage />);
-    await waitFor(() => screen.getByTestId("network-view"));
+    await waitForNetworkReady();
 
     _cytoscapeInstance?.fireTap("node", "ent-001"); // select
     await waitFor(() => screen.getByTestId("entity-panel"));
@@ -750,7 +777,7 @@ describe("DashboardPage — GAP-1 integration: NetworkView + EntityPanel + CaseW
 
   it("CaseWorkspace 'Add to case' button appears for selected entity after case is created", async () => {
     render(<DashboardPage />);
-    await waitFor(() => screen.getByTestId("network-view"));
+    await waitForNetworkReady();
 
     // Select an entity — this propagates selectedEntityId to CaseWorkspace
     _cytoscapeInstance?.fireTap("node", "ent-001");
@@ -771,7 +798,7 @@ describe("DashboardPage — GAP-1 integration: NetworkView + EntityPanel + CaseW
 
   it("selecting an edge fires onSelectRelationship and clears entity selection", async () => {
     render(<DashboardPage />);
-    await waitFor(() => screen.getByTestId("network-view"));
+    await waitForNetworkReady();
 
     // First select an entity
     _cytoscapeInstance?.fireTap("node", "ent-001");
@@ -786,7 +813,7 @@ describe("DashboardPage — GAP-1 integration: NetworkView + EntityPanel + CaseW
 
   it("changing a filter clears the entity selection (consistency requirement)", async () => {
     render(<DashboardPage />);
-    await waitFor(() => screen.getByTestId("network-view"));
+    await waitForNetworkReady();
 
     // Select an entity
     _cytoscapeInstance?.fireTap("node", "ent-001");

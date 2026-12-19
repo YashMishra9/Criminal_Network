@@ -94,7 +94,13 @@ function ErrorBanner({ message }: { message: string }) {
 }
 
 /** Renders a dataset_isolation_violation specifically — must be visible and labelled. */
-function IsolationViolationBanner({ message }: { message: string }) {
+function IsolationViolationBanner({
+  message,
+  dataset,
+}: {
+  message: string;
+  dataset: string;
+}) {
   return (
     <div
       data-testid="case-isolation-violation-banner"
@@ -108,7 +114,7 @@ function IsolationViolationBanner({ message }: { message: string }) {
       <p>{message}</p>
       <p className="text-xs text-orange-600 italic mt-1">
         You can only associate items from the same dataset as this case (
-        <span className="font-mono">{}</span>).
+        <span className="font-mono">{dataset}</span>).
       </p>
     </div>
   );
@@ -173,8 +179,9 @@ export default function CaseWorkspace({
   selectedEntityId = null,
   selectedRelationshipId = null,
 }: CaseWorkspaceProps) {
-  // --- Creation form state ---
+  // --- Creation / open existing case form state ---
   const [titleInput, setTitleInput] = useState("");
+  const [openCaseIdInput, setOpenCaseIdInput] = useState("");
   const [creating, setCreating] = useState(false);
 
   // --- Active case state ---
@@ -251,6 +258,31 @@ export default function CaseWorkspace({
       handleError(err);
     } finally {
       setCreating(false);
+    }
+  };
+
+  const handleOpenCase = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const caseId = openCaseIdInput.trim();
+    if (!caseId) return;
+    setLoading(true);
+    setError(null);
+    setIsolationError(null);
+    try {
+      const detail = await getCase(caseId);
+      if (detail.case.dataset !== dataset) {
+        setIsolationError(
+          `Case '${caseId}' belongs to dataset '${detail.case.dataset}', not '${dataset}'.`
+        );
+        return;
+      }
+      setActiveCase(detail);
+      setOpenCaseIdInput("");
+      setSummary(null);
+    } catch (err) {
+      handleError(err);
+    } finally {
+      setLoading(false);
     }
   };
 
@@ -364,57 +396,97 @@ export default function CaseWorkspace({
 
       {/* Error banners — rendered prominently before the form */}
       {isolationError && (
-        <IsolationViolationBanner message={isolationError} />
+        <IsolationViolationBanner
+          message={isolationError}
+          dataset={activeCase?.case.dataset ?? dataset}
+        />
       )}
       {error && !isolationError && <ErrorBanner message={error} />}
 
-      {/* --- Create case form (shown when no active case) --- */}
+      {/* --- Create or open case forms (shown when no active case) --- */}
       {!activeCase && (
-        <form
-          data-testid="create-case-form"
-          onSubmit={handleCreate}
-          className="space-y-2"
-        >
-          <label
-            htmlFor="case-title-input"
-            className="block text-xs text-slate-400"
+        <div className="space-y-3">
+          <form
+            data-testid="create-case-form"
+            onSubmit={handleCreate}
+            className="space-y-2"
           >
-            New case title
-          </label>
-          <div className="flex gap-2">
+            <label
+              htmlFor="case-title-input"
+              className="block text-xs text-slate-400"
+            >
+              New case title
+            </label>
+            <div className="flex gap-2">
+              <input
+                id="case-title-input"
+                data-testid="case-title-input"
+                type="text"
+                value={titleInput}
+                onChange={(e) => setTitleInput(e.target.value)}
+                placeholder="e.g. Operation Apex"
+                disabled={creating || loading}
+                aria-label="Case title"
+                className={[
+                  "flex-1 rounded bg-gray-700 border border-gray-600 px-3 py-1.5 text-sm",
+                  "text-slate-200 placeholder-slate-500 outline-none",
+                  "focus:border-blue-500 focus:ring-1 focus:ring-blue-500",
+                  "disabled:opacity-40 disabled:cursor-not-allowed",
+                ].join(" ")}
+              />
+              <button
+                data-testid="create-case-button"
+                type="submit"
+                disabled={creating || loading || !titleInput.trim()}
+                className={[
+                  "px-3 py-1.5 rounded text-sm font-medium transition-colors",
+                  "bg-blue-600 text-white hover:bg-blue-500",
+                  "disabled:opacity-40 disabled:cursor-not-allowed",
+                ].join(" ")}
+              >
+                {creating ? "Creating…" : "Create Case"}
+              </button>
+            </div>
+            <p className="text-xs text-slate-500">
+              Dataset: <span className="font-mono">{dataset}</span>
+            </p>
+          </form>
+
+          <form
+            data-testid="open-case-form"
+            onSubmit={handleOpenCase}
+            className="flex gap-2 pt-2 border-t border-gray-700"
+          >
             <input
-              id="case-title-input"
-              data-testid="case-title-input"
+              id="open-case-id-input"
+              data-testid="open-case-id-input"
               type="text"
-              value={titleInput}
-              onChange={(e) => setTitleInput(e.target.value)}
-              placeholder="e.g. Operation Apex"
-              disabled={creating}
-              aria-label="Case title"
+              value={openCaseIdInput}
+              onChange={(e) => setOpenCaseIdInput(e.target.value)}
+              placeholder="Or open existing case ID…"
+              disabled={creating || loading}
+              aria-label="Existing case ID"
               className={[
-                "flex-1 rounded bg-gray-700 border border-gray-600 px-3 py-1.5 text-sm",
+                "flex-1 rounded bg-gray-700 border border-gray-600 px-3 py-1.5 text-xs font-mono",
                 "text-slate-200 placeholder-slate-500 outline-none",
                 "focus:border-blue-500 focus:ring-1 focus:ring-blue-500",
                 "disabled:opacity-40 disabled:cursor-not-allowed",
               ].join(" ")}
             />
             <button
-              data-testid="create-case-button"
+              data-testid="open-case-button"
               type="submit"
-              disabled={creating || !titleInput.trim()}
+              disabled={creating || loading || !openCaseIdInput.trim()}
               className={[
-                "px-3 py-1.5 rounded text-sm font-medium transition-colors",
-                "bg-blue-600 text-white hover:bg-blue-500",
+                "px-3 py-1.5 rounded text-xs font-medium transition-colors",
+                "bg-gray-700 text-slate-200 hover:bg-gray-600",
                 "disabled:opacity-40 disabled:cursor-not-allowed",
               ].join(" ")}
             >
-              {creating ? "Creating…" : "Create Case"}
+              {loading ? "Opening…" : "Open Case"}
             </button>
-          </div>
-          <p className="text-xs text-slate-500">
-            Dataset: <span className="font-mono">{dataset}</span>
-          </p>
-        </form>
+          </form>
+        </div>
       )}
 
       {/* --- Active case view --- */}
@@ -548,6 +620,39 @@ export default function CaseWorkspace({
                     {ref.from_entity_id}{" "}
                     <span className="text-purple-400">{ref.relationship_type}</span>{" "}
                     {ref.to_entity_id}
+                  </li>
+                ))}
+              </ul>
+            )}
+          </div>
+
+          {/* --- Evidence list --- */}
+          <div>
+            <p className="text-xs text-slate-400 font-medium mb-1">
+              Evidence ({activeCase.evidence.length})
+            </p>
+            {activeCase.evidence.length === 0 ? (
+              <p className="text-xs text-slate-500 italic">
+                No evidence items attached yet.
+              </p>
+            ) : (
+              <ul
+                data-testid="case-evidence-list"
+                className="space-y-1"
+              >
+                {activeCase.evidence.map((ev) => (
+                  <li
+                    key={ev.evidence_id}
+                    className="text-xs rounded bg-gray-700 px-2 py-1 space-y-0.5"
+                    data-testid="case-evidence-item"
+                  >
+                    <div className="flex items-center gap-2 font-mono text-slate-300">
+                      <span className="text-amber-300">{ev.source_type}</span>
+                      <span>{ev.source_id}</span>
+                    </div>
+                    {ev.snippet && (
+                      <p className="text-slate-400 truncate">{ev.snippet}</p>
+                    )}
                   </li>
                 ))}
               </ul>

@@ -149,14 +149,17 @@ The backend is packaged as a Docker container (`backend/Dockerfile`).
 1. Create a free/dev instance at [console.neo4j.io](https://console.neo4j.io).
 2. Copy the **Connection URI**, **Username**, and **Password**.
 3. Set these as `NEO4J_URI`, `NEO4J_USER`, `NEO4J_PASSWORD` in your backend platform's environment.
-4. After the backend is running, apply the graph schema:
+4. After provisioning Neo4j, apply the graph schema, seed `synthetic_demo`, and run pattern detection:
 
    ```bash
-   # From the repo root, with NEO4J_* env vars set:
-   python -c "from app.graph.schema import apply_schema; apply_schema()"
+   # Schema only (from backend/, with NEO4J_* env vars set):
+   cd backend && python -c "from app.graph.schema import apply_schema; apply_schema()"
+
+   # Full offline synthetic seed + pattern detection (from repo root):
+   python scripts/reset_graph.py --run-patterns
    ```
 
-   Or trigger it via the ingestion API endpoint once the backend is live.
+   Once the backend is running, check `/api/v1/health` (Neo4j connectivity), `/docs` (OpenAPI), and `/api/v1/ingestion/status` (source adapter descriptors).
 
 **Self-hosted fallback**: if Neo4j Aura's free tier does not fit your dataset, run Neo4j in Docker:
 
