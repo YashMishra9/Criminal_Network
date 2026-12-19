@@ -171,7 +171,7 @@ def _database_entity_membership() -> Dict[str, set]:
     rows = _run_query(
         """
         MATCH (n {dataset: $dataset})
-        WHERE n.entity_id IS NOT NULL
+        WHERE n.entity_id IS NOT NULL AND NOT n:ResolutionDecision
         RETURN n.entity_id AS entity_id, n.resolved_from AS resolved_from
         """,
         {"dataset": "synthetic_demo"},
@@ -578,9 +578,10 @@ def test_resolved_from_edges_exist():
     cypher = """
     MATCH (n {dataset: 'synthetic_demo'})
     WHERE n.entity_id IS NOT NULL
-    AND NOT EXISTS {
-        MATCH (n)-[:RESOLVED_FROM]->(:ResolutionDecision)
-    }
+      AND NOT n:ResolutionDecision
+      AND NOT EXISTS {
+          MATCH (n)-[:RESOLVED_FROM]->(:ResolutionDecision)
+      }
     RETURN count(n) AS orphaned_entities
     """
     rows = _run_query(cypher)
@@ -654,7 +655,9 @@ def test_all_entity_nodes_carry_dataset_property():
     """Every CanonicalEntity node must carry a dataset property (DOC3 §6.7)."""
     cypher = """
     MATCH (n)
-    WHERE n.entity_id IS NOT NULL AND n.dataset IS NULL
+    WHERE n.entity_id IS NOT NULL
+      AND NOT n:ResolutionDecision
+      AND n.dataset IS NULL
     RETURN count(n) AS missing_dataset
     """
     rows = _run_query(cypher)

@@ -114,6 +114,7 @@ class EvidenceResolver:
         """
         cypher = """
         MATCH (n {entity_id: $entity_id})-[:RESOLVED_FROM]->(rd:ResolutionDecision)
+        WHERE NOT n:ResolutionDecision
         MATCH (rd)-[:BASED_ON]->(ev:Evidence)
         RETURN DISTINCT
             ev.evidence_id      AS evidence_id,

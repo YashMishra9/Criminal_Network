@@ -179,9 +179,11 @@ def write_relationship(
 
     # Single transaction: relationship + EdgeRef + SUPPORTS edges
     cypher = f"""
-    // 1. Find the two endpoint entity nodes (any CanonicalEntity label)
+    // 1. Find the two endpoint entity nodes (any CanonicalEntity label, excluding ResolutionDecision)
     MATCH (from_n {{entity_id: $from_entity_id}})
     MATCH (to_n {{entity_id: $to_entity_id}})
+    WHERE NOT from_n:ResolutionDecision
+      AND NOT to_n:ResolutionDecision
 
     // 2. MERGE the domain relationship — idempotent on relationship_id
     MERGE (from_n)-[r:{rel_type} {{relationship_id: $relationship_id}}]->(to_n)
@@ -392,6 +394,7 @@ def write_resolution_decision(decision: ResolutionDecision) -> None:
 
     cypher_resolved_from = """
     MATCH (entity {entity_id: $entity_id})
+    WHERE NOT entity:ResolutionDecision
     MATCH (rd:ResolutionDecision {decision_id: $decision_id})
     MERGE (entity)-[:RESOLVED_FROM]->(rd)
     """
@@ -442,7 +445,12 @@ def _derive_dataset(decision: ResolutionDecision) -> str:
 
     If the entity node cannot be found, fall back to 'synthetic_demo' and log a warning.
     """
-    cypher = "MATCH (n {entity_id: $entity_id}) RETURN n.dataset AS dataset LIMIT 1"
+    cypher = """
+    MATCH (n {entity_id: $entity_id})
+    WHERE NOT n:ResolutionDecision
+    RETURN n.dataset AS dataset
+    LIMIT 1
+    """
     with get_session() as session:
         result = session.run(cypher, {"entity_id": decision.entity_id})
         record = result.single()

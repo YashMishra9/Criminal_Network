@@ -74,7 +74,11 @@ class SharedAttributeRule:
     def evaluate(self, dataset: str, as_of: str | None) -> list[Finding]:
         _validate_scope(dataset, as_of)
         temporal_filter = build_as_of_filter(as_of, entity_alias="n", rel_alias="r")
-        conditions = ["n.entity_id IS NOT NULL", "n.dataset = $dataset"]
+        conditions = [
+            "n.entity_id IS NOT NULL",
+            "NOT n:ResolutionDecision",
+            "n.dataset = $dataset",
+        ]
         if temporal_filter.entity_subquery:
             conditions.append(temporal_filter.entity_subquery)
         query = f"""

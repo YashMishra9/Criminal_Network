@@ -359,13 +359,37 @@ def test_write_resolution_decision_uses_entity_dataset_not_hardcoded():
     with patch("app.graph.write_layer.get_session", return_value=mock_session):
         write_resolution_decision(dec)
 
+    # First run() is _derive_dataset; third is RESOLVED_FROM edge creation
+    derive_cypher = mock_session.run.call_args_list[0][0][0]
+    assert "NOT n:ResolutionDecision" in derive_cypher
     # Second run() call creates the ResolutionDecision node
     decision_cypher, decision_params = mock_session.run.call_args_list[1][0]
     assert "rd.dataset" in decision_cypher
     assert decision_params["dataset"] == "live_public"
+    resolved_from_cypher = mock_session.run.call_args_list[2][0][0]
+    assert "NOT entity:ResolutionDecision" in resolved_from_cypher
     # BASED_ON calls also carry live_public dataset
     based_on_params = mock_session.run.call_args_list[3][0][1]
     assert based_on_params["dataset"] == "live_public"
+
+
+def test_write_relationship_excludes_resolution_decision_nodes():
+    """write_relationship must never attach domain edges to ResolutionDecision nodes."""
+    rel = _make_relationship()
+    evs = [_make_evidence("ev-1", "src_1")]
+    mock_result = MagicMock()
+    mock_result.single.return_value = {"actual_edge_ref_id": "er-1"}
+    mock_session = MagicMock()
+    mock_session.run.return_value = mock_result
+    mock_session.__enter__ = MagicMock(return_value=mock_session)
+    mock_session.__exit__ = MagicMock(return_value=False)
+
+    with patch("app.graph.write_layer.get_session", return_value=mock_session):
+        write_relationship(rel, evs)
+
+    rel_cypher = mock_session.run.call_args_list[0][0][0]
+    assert "NOT from_n:ResolutionDecision" in rel_cypher
+    assert "NOT to_n:ResolutionDecision" in rel_cypher
 
 
 # ===========================================================================

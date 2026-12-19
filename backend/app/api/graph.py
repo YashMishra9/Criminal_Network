@@ -160,7 +160,11 @@ async def get_graph(
         # ----------------------------------------------------------------
         # Step 1: Fetch all matching, temporally-visible relationships
         # ----------------------------------------------------------------
-        rel_conditions = ["r.dataset = $dataset"]
+        rel_conditions = [
+            "r.dataset = $dataset",
+            "NOT from_n:ResolutionDecision",
+            "NOT to_n:ResolutionDecision",
+        ]
         if af.is_active:
             rel_conditions.append(af.relationship_where)
         if req_rel_types:
@@ -262,6 +266,7 @@ async def get_graph(
                 entity_cypher_a = f"""
                 MATCH (n)
                 WHERE n.entity_id IS NOT NULL
+                  AND NOT n:ResolutionDecision
                   AND n.dataset = $dataset
                   AND n.entity_id IN $rel_entity_ids{extra_where}
                 RETURN
@@ -300,7 +305,7 @@ async def get_graph(
         if entity_label_filter:
             iso_label_match = f"MATCH (n)\n        WHERE ({entity_label_filter})"
         else:
-            iso_label_match = "MATCH (n)\n        WHERE n.entity_id IS NOT NULL"
+            iso_label_match = "MATCH (n)\n        WHERE n.entity_id IS NOT NULL AND NOT n:ResolutionDecision"
 
         isolated_rel_union = "|".join(_ALL_REL_TYPES)
         iso_cypher = f"""

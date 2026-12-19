@@ -165,7 +165,7 @@ async def search_entities(
     else:
         cypher = f"""
         MATCH (n)
-        WHERE n.entity_id IS NOT NULL AND {where_clause}
+        WHERE n.entity_id IS NOT NULL AND NOT n:ResolutionDecision AND {where_clause}
         RETURN
             n.entity_id         AS entity_id,
             coalesce(
@@ -217,7 +217,8 @@ async def get_entity(
     # Fetch the entity node (any label — entity_id is globally unique)
     entity_cypher = """
     MATCH (n {entity_id: $entity_id})
-    WHERE n.dataset IS NOT NULL AND n.display_name IS NOT NULL
+    WHERE NOT n:ResolutionDecision
+      AND n.dataset IS NOT NULL AND n.display_name IS NOT NULL
     RETURN
         n.entity_id         AS entity_id,
         coalesce(
@@ -322,7 +323,7 @@ async def get_entity_relationships(
     # Match outgoing and incoming domain relationships for this entity
     cypher_parts = [
         f"MATCH (n {{entity_id: $entity_id}})-[r:{_DOMAIN_REL_UNION}]-(other)",
-        "WHERE r.dataset = $dataset",
+        "WHERE r.dataset = $dataset AND NOT n:ResolutionDecision AND NOT other:ResolutionDecision",
     ]
     if af.is_active:
         cypher_parts.append(f"  AND {af.relationship_where}")
