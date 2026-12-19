@@ -98,6 +98,18 @@ async function apiFetch<T>(path: string, init?: RequestInit): Promise<T> {
       errorBody: body,
     });
   }
+  if (
+    res.status === 204 ||
+    res.status === 205 ||
+    res.headers?.get?.("content-length") === "0"
+  ) {
+    return undefined as T;
+  }
+  if (typeof res.text === "function") {
+    const text = await res.text();
+    if (!text) return undefined as T;
+    return JSON.parse(text) as T;
+  }
   return res.json() as Promise<T>;
 }
 

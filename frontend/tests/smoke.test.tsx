@@ -111,6 +111,7 @@ import {
   ask,
   createCase,
   getCase,
+  addCaseEntity,
   addCaseRelationship,
   addCaseNote,
   getCaseSummary,
@@ -841,6 +842,23 @@ describe("DashboardPage — GAP-1 integration: NetworkView + EntityPanel + CaseW
     });
     for (const id of ["ent-003", "ent-001", "ent-004"]) {
       expect(_cytoscapeInstance?.hasClass(id, "path-highlight")).toBe(false);
+    }
+  });
+});
+
+describe("apiFetch real-mode 204 handling", () => {
+  it("handles HTTP 204 No Content in addCaseEntity without JSON parse error", async () => {
+    vi.stubEnv("VITEST", "");
+    vi.stubEnv("NODE_ENV", "development");
+    vi.stubEnv("NEXT_PUBLIC_MOCK_MODE", "false");
+    const fetchMock = vi.fn().mockResolvedValue(new Response(null, { status: 204 }));
+    vi.stubGlobal("fetch", fetchMock);
+    try {
+      await expect(addCaseEntity("case-204", "ent-001")).resolves.toBeUndefined();
+      expect(fetchMock).toHaveBeenCalledTimes(1);
+    } finally {
+      vi.unstubAllEnvs();
+      vi.unstubAllGlobals();
     }
   });
 });
