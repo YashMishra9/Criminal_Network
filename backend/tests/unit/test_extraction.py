@@ -1015,3 +1015,25 @@ def test_h1_cash_deposit_does_not_invent_a_bank_account_transfer():
         relation_type == "TRANSFERRED"
         for relation_type, _, _, _ in relationships
     )
+
+
+def test_h1_extracts_corporate_account_part_of_from_txn_and_fir():
+    _, _, txn_rels = _h1_relationships("txn_001")
+    assert any(
+        rel_type == "PART_OF"
+        and src.entity_type == "BankAccount"
+        and src.raw_text == "SBI-CORP-9012"
+        and dst.entity_type == "Organization"
+        and dst.raw_text == "Khanna Enterprises Pvt Ltd"
+        for rel_type, src, dst, _ in txn_rels
+    )
+
+    _, _, fir_rels = _h1_relationships("fir_001")
+    assert any(
+        rel_type == "PART_OF"
+        and src.entity_type == "BankAccount"
+        and src.raw_text == "SBI-CORP-9012"
+        and dst.entity_type == "Organization"
+        and "khanna enterprises" in dst.raw_text.casefold()
+        for rel_type, src, dst, _ in fir_rels
+    )

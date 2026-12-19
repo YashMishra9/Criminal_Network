@@ -17,6 +17,7 @@ Relationship types extracted:
   CALLED         — from CDR records (caller → callee)
   TRANSFERRED    — from transaction records (from_account → to_account)
   OWNS           — registered vehicle owner or explicitly linked person/account
+  PART_OF        — corporate bank account linked to an organization holder
   USED           — person explicitly reported driving or using a vehicle
   WORKS_FOR      — person/company pair with an explicit role
   MET            — named people explicitly reported as meeting
@@ -420,6 +421,14 @@ class RegexExtractor:
                         "OWNS",
                         holder_mention,
                         account_mention,
+                        {"account_holder_role": role},
+                    ))
+                elif account_mention is not None and holder_type == "Organization":
+                    relationships.append(_make_relationship_mention(
+                        record,
+                        "PART_OF",
+                        account_mention,
+                        holder_mention,
                         {"account_holder_role": role},
                     ))
 
@@ -836,6 +845,37 @@ class RegexExtractor:
                     ):
                         relationships.append(_make_relationship_mention(
                             record, "USED", person, vehicle
+                        ))
+
+            for organization in organizations:
+                org_pattern = re.escape(organization.raw_text)
+                for account in accounts:
+                    account_pattern = re.escape(account.raw_text)
+                    org_account_pattern = (
+                        org_pattern
+                        + r"(?:'s)?\s+(?:corporate\s+|business\s+|bank\s+)*bank\s+account\s+"
+                        + account_pattern
+                    )
+                    generic_org_account_pattern = (
+                        org_pattern
+                        + r"(?:'s)?\s+(?:corporate|business)\s+account\s+"
+                        + account_pattern
+                    )
+                    account_org_pattern = (
+                        account_pattern
+                        + r"[^.;\n]{0,40}\b(?:held|owned)\s+by\s+"
+                        + org_pattern
+                    )
+                    if (
+                        re.search(org_account_pattern, text, re.IGNORECASE)
+                        or re.search(generic_org_account_pattern, text, re.IGNORECASE)
+                        or re.search(account_org_pattern, text, re.IGNORECASE)
+                    ):
+                        relationships.append(_make_relationship_mention(
+                            record,
+                            "PART_OF",
+                            account,
+                            organization,
                         ))
 
             for index, person in enumerate(people):
