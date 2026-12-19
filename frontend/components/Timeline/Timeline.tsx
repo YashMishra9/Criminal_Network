@@ -159,7 +159,7 @@ export default function Timeline({
           <button
             data-testid="timeline-reset"
             onClick={() => onAsOfChange(null)}
-            disabled={disabled}
+            disabled={loading}
             className="text-xs text-blue-400 hover:text-blue-200 disabled:opacity-40"
             aria-label="Reset timeline to full current graph"
           >

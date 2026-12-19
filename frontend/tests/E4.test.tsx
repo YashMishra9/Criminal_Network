@@ -284,6 +284,21 @@ describe("Timeline — AC2: as_of-driven re-querying", () => {
     fireEvent.click(screen.getByTestId("timeline-reset"));
     expect(onChange).toHaveBeenCalledWith(null);
   });
+
+  it("Reset button stays enabled when relationships is empty and asOf is active", () => {
+    const onChange = vi.fn();
+    render(
+      <Timeline
+        relationships={[]}
+        asOf="2024-01-01T23:59:59Z"
+        onAsOfChange={onChange}
+      />
+    );
+    const reset = screen.getByTestId("timeline-reset");
+    expect(reset).not.toBeDisabled();
+    fireEvent.click(reset);
+    expect(onChange).toHaveBeenCalledWith(null);
+  });
 });
 
 // ---------------------------------------------------------------------------

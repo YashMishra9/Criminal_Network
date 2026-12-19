@@ -16,16 +16,19 @@
  *      with the active filters when they change.
  */
 
-import { useEffect, useState, useCallback } from "react";
+import { useEffect, useState, useCallback, useRef } from "react";
 import {
   getGraph,
   getPatterns,
   getAnalytics,
+  getEvidence,
+  getIngestionStatus,
   getShortestPath,
   searchEntities,
   isMockMode,
 } from "../lib/api-client";
 import type {
+  AdapterDescriptor,
   CanonicalEntity,
   Relationship,
   Finding,
@@ -41,6 +44,7 @@ import AskTheNetwork from "../components/AskTheNetwork/AskTheNetwork";
 import CaseWorkspace from "../components/CaseWorkspace/CaseWorkspace";
 import {
   DEFAULT_FILTERS,
+  isDefaultFilters,
   type FilterState,
   toGraphParams,
   toSearchParams,
@@ -65,8 +69,13 @@ const DATASET = "synthetic_demo";
 
 export default function DashboardPage() {
   const [data, setData] = useState<DashboardData | null>(null);
+  const [baselineRelationships, setBaselineRelationships] = useState<
+    Relationship[] | null
+  >(null);
+  const [adapters, setAdapters] = useState<AdapterDescriptor[]>([]);
   const [error, setError] = useState<string | null>(null);
   const [graphLoading, setGraphLoading] = useState(true);
+  const requestSeqRef = useRef(0);
 
   // E4: as_of state from the Timeline slider
   const [asOf, setAsOf] = useState<string | null>(null);
@@ -96,27 +105,70 @@ export default function DashboardPage() {
    */
   const fetchData = useCallback(
     (currentAsOf: string | null, currentFilters: FilterState) => {
+      const requestId = ++requestSeqRef.current;
       setGraphLoading(true);
 
       const graphParams = toGraphParams(currentFilters, DATASET, currentAsOf);
       const searchParams = toSearchParams(currentFilters, DATASET);
 
       Promise.all([
-        // Entities: use searchEntities when q or entity_type filter is active
-        currentFilters.q || currentFilters.entity_types.length === 1
+        getGraph(graphParams),
+        currentFilters.q
           ? searchEntities(searchParams).then((r) => r.results)
-          : getGraph(graphParams).then((r) => r.entities),
-        getGraph(graphParams).then((r) => r.relationships),
+          : Promise.resolve(null),
         getPatterns({ dataset: DATASET, as_of: currentAsOf ?? undefined }),
         getAnalytics({ dataset: DATASET, as_of: currentAsOf ?? undefined }),
       ])
-        .then(([entities, relationships, patternsData, analyticsData]) => {
+        .then(async ([graphData, searchResults, patternsData, analyticsData]) => {
+          let entities = graphData.entities;
+          if (searchResults !== null) {
+            const matchedIds = new Set(searchResults.map((e) => e.entity_id));
+            entities = entities.filter((e) => matchedIds.has(e.entity_id));
+          }
+
           const visibleEntityIds = new Set(entities.map((e) => e.entity_id));
-          const visibleRelationships = relationships.filter(
+          let visibleRelationships = graphData.relationships.filter(
             (r) =>
               visibleEntityIds.has(r.from_entity_id) &&
               visibleEntityIds.has(r.to_entity_id)
           );
+
+          if (currentFilters.source_type && visibleRelationships.length > 0) {
+            const filtered = await Promise.all(
+              visibleRelationships.map(async (rel) => {
+                const { evidence } = await getEvidence({
+                  relationship_id: rel.relationship_id,
+                });
+                const hasSource = evidence.some(
+                  (ev) =>
+                    ev.source_type === currentFilters.source_type &&
+                    (rel.evidence_ids.length === 0 ||
+                      rel.evidence_ids.includes(ev.evidence_id))
+                );
+                return hasSource ? rel : null;
+              })
+            );
+            visibleRelationships = filtered.filter(
+              (r): r is Relationship => r !== null
+            );
+            const relParticipantIds = new Set(
+              visibleRelationships.flatMap((r) => [
+                r.from_entity_id,
+                r.to_entity_id,
+              ])
+            );
+            entities = entities.filter((e) => relParticipantIds.has(e.entity_id));
+          } else if (currentFilters.source_type) {
+            visibleRelationships = [];
+            entities = [];
+          }
+
+          if (requestId !== requestSeqRef.current) return;
+
+          if (currentAsOf === null && isDefaultFilters(currentFilters)) {
+            setBaselineRelationships(visibleRelationships);
+          }
+
           setData({
             entities,
             relationships: visibleRelationships,
@@ -126,16 +178,24 @@ export default function DashboardPage() {
           setError(null);
         })
         .catch((err: unknown) => {
+          if (requestId !== requestSeqRef.current) return;
           setError(err instanceof Error ? err.message : "Failed to load data");
         })
-        .finally(() => setGraphLoading(false));
+        .finally(() => {
+          if (requestId === requestSeqRef.current) {
+            setGraphLoading(false);
+          }
+        });
     },
     []
   );
 
-  // Initial load
+  // Initial load + configured adapter summary (DOC1 §11 criterion #10)
   useEffect(() => {
     fetchData(null, DEFAULT_FILTERS);
+    getIngestionStatus()
+      .then((res) => setAdapters(res.adapters))
+      .catch(() => setAdapters([]));
   }, [fetchData]);
 
   /** E4: Timeline change — update as_of and re-fetch */
@@ -414,7 +474,7 @@ export default function DashboardPage() {
         data-testid="timeline-section"
       >
         <Timeline
-          relationships={data.relationships}
+          relationships={baselineRelationships ?? data.relationships}
           asOf={asOf}
           onAsOfChange={handleAsOfChange}
           loading={graphLoading}
@@ -475,6 +535,46 @@ export default function DashboardPage() {
           selectedRelationshipId={selectedRelationshipId}
         />
       </section>
+
+      {/* B1–B4 / DOC1 §11 #10 — Configured Ingestion Source Adapters */}
+      {adapters.length > 0 && (
+        <section
+          aria-label="Ingestion Sources"
+          data-testid="ingestion-status-section"
+          className="rounded-lg bg-gray-800 p-4 text-xs text-slate-300 space-y-2"
+        >
+          <h2 className="text-sm font-semibold text-slate-100">
+            Configured Source Adapters
+          </h2>
+          <ul className="grid gap-2 sm:grid-cols-2">
+            {adapters.map((adapter) => (
+              <li
+                key={adapter.adapter_id}
+                data-testid={`adapter-status-${adapter.adapter_id}`}
+                className="flex items-center justify-between rounded border border-gray-700 bg-gray-900 px-3 py-2"
+              >
+                <div>
+                  <span className="font-mono text-slate-100">
+                    {adapter.adapter_id}
+                  </span>
+                  <span className="ml-2 text-slate-400">
+                    {adapter.source_type} · {adapter.mode}
+                  </span>
+                </div>
+                <span
+                  className={
+                    adapter.enabled
+                      ? "rounded bg-green-900 px-2 py-0.5 text-green-200"
+                      : "rounded bg-gray-700 px-2 py-0.5 text-slate-300"
+                  }
+                >
+                  {adapter.enabled ? "enabled" : "disabled"}
+                </span>
+              </li>
+            ))}
+          </ul>
+        </section>
+      )}
     </main>
   );
 }

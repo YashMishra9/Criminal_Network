@@ -846,6 +846,58 @@ describe("DashboardPage — GAP-1 integration: NetworkView + EntityPanel + CaseW
       expect(_cytoscapeInstance?.hasClass(id, "path-highlight")).toBe(false);
     }
   });
+
+  it("applies source_type local filter to displayed relationships and entities", async () => {
+    render(<DashboardPage />);
+    await waitFor(() => screen.getByTestId("filter-source-type"));
+
+    fireEvent.change(screen.getByTestId("filter-source-type"), {
+      target: { value: "CDR" },
+    });
+
+    await waitFor(() => {
+      const ids = _cytoscapeInstance?.getElements().map((e) => e.data.id) ?? [];
+      expect(ids).toContain("rel-001");
+      expect(ids).toContain("ent-001");
+      expect(ids).toContain("ent-003");
+      expect(ids).not.toContain("rel-002");
+      expect(ids).not.toContain("ent-004");
+    });
+  });
+
+  it("displays configured ingestion adapters (DOC1 §11 criterion #10)", async () => {
+    render(<DashboardPage />);
+    await waitFor(() => screen.getByTestId("ingestion-status-section"));
+
+    expect(screen.getByTestId("adapter-status-synthetic_v1")).toHaveTextContent(
+      "enabled"
+    );
+    expect(screen.getByTestId("adapter-status-rss_public_v1")).toHaveTextContent(
+      "disabled"
+    );
+  });
+
+  it("keeps baseline Timeline bounds and allows Reset while scrubbing as_of", async () => {
+    render(<DashboardPage />);
+    await waitFor(() => screen.getByTestId("timeline-slider"));
+
+    const slider = screen.getByTestId("timeline-slider");
+    fireEvent.change(slider, { target: { value: "0" } });
+
+    await waitFor(() => {
+      expect(screen.getByTestId("timeline-label")).toHaveTextContent(
+        /^Showing network as of 2024-/
+      );
+      expect(screen.getByTestId("timeline-reset")).toBeEnabled();
+    });
+
+    fireEvent.click(screen.getByTestId("timeline-reset"));
+    await waitFor(() => {
+      expect(screen.getByTestId("timeline-label")).toHaveTextContent(
+        "Showing full current graph"
+      );
+    });
+  });
 });
 
 describe("apiFetch real-mode 204 handling", () => {
