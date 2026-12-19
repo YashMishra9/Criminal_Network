@@ -13,7 +13,7 @@
  */
 
 import { describe, it, expect, vi } from "vitest";
-import { render, screen, waitFor, fireEvent } from "@testing-library/react";
+import { render, screen, waitFor, fireEvent, act } from "@testing-library/react";
 
 // ---------------------------------------------------------------------------
 // Cytoscape mock — NetworkView is now mounted in DashboardPage; Cytoscape is
@@ -88,7 +88,9 @@ vi.mock("cytoscape", () => ({
         const target = id
           ? makeEl(store.find((e) => e.data.id === id) ?? { data: { id: id ?? "" }, classes: new Set() })
           : cy;
-        handlers.forEach((h) => h({ target }));
+        act(() => {
+          handlers.forEach((h) => h({ target }));
+        });
       },
       getElements: () => store,
       hasClass: (id, cls) =>
