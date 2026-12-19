@@ -27,6 +27,47 @@ def _as_iso8601_now() -> str:
     return datetime.now(timezone.utc).isoformat().replace("+00:00", "Z")
 
 
+def _pure_python_pagerank(
+    graph: nx.Graph,
+    *,
+    alpha: float = 0.85,
+    max_iter: int = 100,
+    tol: float = 1.0e-6,
+) -> dict[str, float]:
+    """Power-iteration PageRank requiring no numpy/scipy runtime dependency."""
+    if not graph.nodes:
+        return {}
+    nodes = list(graph.nodes)
+    n = len(nodes)
+    ranks = {node: 1.0 / n for node in nodes}
+    dangling_nodes = [node for node in nodes if graph.degree(node) == 0]
+    base = (1.0 - alpha) / n
+
+    for _ in range(max_iter):
+        prev = ranks
+        ranks = dict.fromkeys(nodes, base)
+        dangling_sum = alpha * sum(prev[node] for node in dangling_nodes) / n
+        for node in nodes:
+            ranks[node] += dangling_sum
+            deg = graph.degree(node)
+            if deg > 0:
+                share = alpha * prev[node] / deg
+                for neighbor in graph.neighbors(node):
+                    ranks[neighbor] += share
+        err = sum(abs(ranks[node] - prev[node]) for node in nodes)
+        if err < n * tol:
+            return ranks
+    return ranks
+
+
+def _compute_pagerank(graph: nx.Graph) -> dict[str, float]:
+    """Compute PageRank without requiring optional numpy/scipy packages."""
+    try:
+        return nx.pagerank(graph)
+    except (ImportError, ModuleNotFoundError):
+        return _pure_python_pagerank(graph)
+
+
 def _read_value(mapping: Mapping[str, Any], *keys: str, default: Any = None) -> Any:
     for key in keys:
         if key in mapping:
@@ -96,7 +137,7 @@ class AnalyticsService:
 
         degree_scores = dict(working_graph.degree())
         betweenness_scores = nx.betweenness_centrality(working_graph)
-        pagerank_scores = nx.pagerank(working_graph)
+        pagerank_scores = _compute_pagerank(working_graph)
 
         centrality: list[CentralityEntry] = []
         for entity_id in sorted(working_graph.nodes):

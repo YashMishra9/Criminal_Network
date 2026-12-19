@@ -192,3 +192,23 @@ def test_dataset_mismatch_is_rejected(fixture_relationships):
                 }
             ],
         )
+
+
+def test_pagerank_falls_back_when_scipy_unavailable(monkeypatch, fixture_relationships):
+    """Slim Docker images without numpy/scipy still compute accurate PageRank."""
+    graph = nx.Graph()
+    for rel in fixture_relationships:
+        graph.add_edge(rel["from_entity_id"], rel["to_entity_id"])
+    expected_pagerank = nx.pagerank(graph)
+
+    def _missing_scipy(_graph):
+        raise ModuleNotFoundError("No module named 'scipy'")
+
+    monkeypatch.setattr(nx, "pagerank", _missing_scipy)
+
+    service = AnalyticsService()
+    req = AnalyticsRequest(dataset="synthetic_demo", algorithms=["pagerank"])
+    result, _ = service.compute(req, relationships=fixture_relationships)
+
+    for entry in result.centrality:
+        assert math.isclose(entry.pagerank, expected_pagerank[entry.entity_id], rel_tol=1e-5)
